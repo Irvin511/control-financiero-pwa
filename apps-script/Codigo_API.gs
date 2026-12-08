@@ -87,19 +87,27 @@ function llamarGeminiConFallback_(apiKey, reqBody) {
   for (var i = 0; i < models.length; i++) {
     var model = models[i];
     var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
-    var response = UrlFetchApp.fetch(endpoint, {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify(reqBody),
-      muteHttpExceptions: true
-    });
-    lastCode = response.getResponseCode();
-    lastText = response.getContentText();
-    if (lastCode >= 200 && lastCode < 300) {
-      return { ok: true, model: model, text: lastText };
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var response = UrlFetchApp.fetch(endpoint, {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify(reqBody),
+        muteHttpExceptions: true
+      });
+      lastCode = response.getResponseCode();
+      lastText = response.getContentText();
+      if (lastCode >= 200 && lastCode < 300) {
+        return { ok: true, model: model, text: lastText };
+      }
+      // Si es 503 (alta demanda temporal), esperar 1.5s y reintentar una vez antes de cambiar de modelo
+      if (lastCode === 503 && attempt === 0) {
+        Utilities.sleep(1500);
+        continue;
+      }
+      break;
     }
-    // Si no es 404 (ej. cuota o key inválida), detener y reportar el error real
-    if (lastCode !== 404) {
+    // En 404 (modelo retirado), 503 (saturado) o 429 (límite), probar el siguiente modelo de respaldo
+    if (lastCode !== 404 && lastCode !== 503 && lastCode !== 429) {
       return { ok: false, code: lastCode, text: lastText, model: model };
     }
   }
