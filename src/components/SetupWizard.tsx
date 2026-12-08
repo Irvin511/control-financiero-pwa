@@ -101,9 +101,21 @@ export function SetupWizard({ initialConfig, onConnected, onEnterDemo }: SetupWi
             </div>
 
             {error && (
-              <div className="flex items-start gap-2 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-700 dark:text-red-300">
-                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+              <div className="space-y-2 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 p-3 text-xs text-red-700 dark:text-red-300">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+                {/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(apiUrl.trim()) && apiToken.trim() && (
+                  <a
+                    href={`${apiUrl.trim()}?api=1&action=ping&token=${encodeURIComponent(apiToken.trim())}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block pl-6 font-bold underline text-red-800 dark:text-red-200"
+                  >
+                    Abrir prueba directa en pestaña nueva → (debe mostrar JSON &quot;ok&quot;: true)
+                  </a>
+                )}
               </div>
             )}
 

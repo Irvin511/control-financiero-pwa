@@ -147,8 +147,11 @@ async function parseGasJson<T>(res: Response): Promise<T> {
   return parsed as T;
 }
 
+const CORS_HELP_MSG =
+  'Google Apps Script bloqueó la conexión (Failed to fetch / CORS). Verifica en Apps Script → Implementar → Administrar implementaciones: (1) Seleccionaste "Versión: Nueva versión" tras pegar Codigo_API.gs, (2) "Quién tiene acceso" es exactamente "Cualquier persona" (NO "Cualquier persona con cuenta de Google") y (3) ya ejecutaste una vez listarEstadosDeCuenta para dar permisos.';
+
 /**
- * GET compatible con CORS de Google Apps Script (sin encabezados personalizados).
+ * GET compatible con CORS de Google Apps Script (sin encabezados personalizados ni cookies multi-cuenta).
  */
 async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<string, string> = {}): Promise<T> {
   const url = new URL(cfg.apiUrl.trim());
@@ -159,10 +162,16 @@ async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<str
     if (v) url.searchParams.set(k, v);
   });
 
-  const res = await fetch(url.toString(), {
-    method: 'GET',
-    redirect: 'follow',
-  });
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      credentials: 'omit',
+    });
+  } catch {
+    throw new Error(CORS_HELP_MSG);
+  }
 
   if (!res.ok) {
     throw new Error(`Error HTTP ${res.status} al consultar Google Apps Script.`);
@@ -175,18 +184,24 @@ async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<str
  * para evitar bloqueos preflight OPTIONS.
  */
 async function gasPost<T>(cfg: AppConfig, action: string, data: unknown): Promise<T> {
-  const res = await fetch(cfg.apiUrl.trim(), {
-    method: 'POST',
-    redirect: 'follow',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: JSON.stringify({
-      token: cfg.apiToken.trim(),
-      action,
-      data,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(cfg.apiUrl.trim(), {
+      method: 'POST',
+      redirect: 'follow',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        token: cfg.apiToken.trim(),
+        action,
+        data,
+      }),
+    });
+  } catch {
+    throw new Error(CORS_HELP_MSG);
+  }
 
   if (!res.ok) {
     throw new Error(`Error HTTP ${res.status} al escribir en Google Apps Script.`);
