@@ -28,7 +28,8 @@ var SPREADSHEET_ID = '1tECVkHfVEqOleWbZ_e5O_Z84ZfvU57GzWd9z4WJsvz0';
 var STATEMENTS_FOLDER_ID = '13CZMpTvW1s7ND5uHxvgUTy2oDEM5zCiU';
 var DEFAULT_API_TOKEN = '[INSERTAR_TOKEN_SECRETO]';
 var DEFAULT_GEMINI_API_KEY = '';
-var GEMINI_MODEL = 'gemini-2.5-flash';
+var GEMINI_MODEL = 'gemini-3.5-flash-lite';
+var GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'];
 var MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB límite seguro para base64 en Apps Script
 
 // ----------------------------------------------------------------------------
@@ -61,6 +62,48 @@ function getGeminiApiKey_() {
     // Continuar con DEFAULT_GEMINI_API_KEY
   }
   return String(DEFAULT_GEMINI_API_KEY || '').trim();
+}
+
+function getGeminiModelsToTry_() {
+  var list = [];
+  try {
+    var propModel = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL');
+    if (propModel && String(propModel).trim()) {
+      list.push(String(propModel).trim());
+    }
+  } catch (e) {}
+  for (var i = 0; i < GEMINI_FALLBACK_MODELS.length; i++) {
+    if (list.indexOf(GEMINI_FALLBACK_MODELS[i]) === -1) {
+      list.push(GEMINI_FALLBACK_MODELS[i]);
+    }
+  }
+  return list;
+}
+
+function llamarGeminiConFallback_(apiKey, reqBody) {
+  var models = getGeminiModelsToTry_();
+  var lastCode = 0;
+  var lastText = '';
+  for (var i = 0; i < models.length; i++) {
+    var model = models[i];
+    var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+    var response = UrlFetchApp.fetch(endpoint, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify(reqBody),
+      muteHttpExceptions: true
+    });
+    lastCode = response.getResponseCode();
+    lastText = response.getContentText();
+    if (lastCode >= 200 && lastCode < 300) {
+      return { ok: true, model: model, text: lastText };
+    }
+    // Si no es 404 (ej. cuota o key inválida), detener y reportar el error real
+    if (lastCode !== 404) {
+      return { ok: false, code: lastCode, text: lastText, model: model };
+    }
+  }
+  return { ok: false, code: lastCode, text: lastText, model: models[models.length - 1] };
 }
 
 function isTokenValid_(providedToken) {
@@ -1126,7 +1169,6 @@ function analizarEstadoDeCuentaConGemini(datos) {
     '- Si un dato no aparece en el PDF, deja 0 o cadena vacía "".'
   ].join('\n');
 
-  var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent?key=' + encodeURIComponent(apiKey);
   var reqBody = {
     contents: [
       {
@@ -1147,23 +1189,16 @@ function analizarEstadoDeCuentaConGemini(datos) {
     }
   };
 
-  var response = UrlFetchApp.fetch(endpoint, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(reqBody),
-    muteHttpExceptions: true
-  });
-
-  var code = response.getResponseCode();
-  var respText = response.getContentText();
-  if (code < 200 || code >= 300) {
+  var callRes = llamarGeminiConFallback_(apiKey, reqBody);
+  if (!callRes.ok) {
     return {
       ok: false,
-      error: 'Gemini API devolvió HTTP ' + code + ': ' + respText.slice(0, 300)
+      error: 'Gemini API devolvió HTTP ' + callRes.code + ' (' + callRes.model + '): ' + String(callRes.text || '').slice(0, 300)
     };
   }
 
-  var parsedApi = JSON.parse(respText);
+  var parsedApi = JSON.parse(callRes.text);
+  var modeloUsado = callRes.model || GEMINI_MODEL;
   var candidateText = '';
   if (parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts) {
     candidateText = String(parsedApi.candidates[0].content.parts[0].text || '').trim();
@@ -1229,7 +1264,7 @@ function analizarEstadoDeCuentaConGemini(datos) {
     fileId: fileId,
     fileName: file.getName(),
     viewUrl: file.getUrl(),
-    modelo: GEMINI_MODEL,
+    modelo: modeloUsado,
     tarjeta: tarjetaFinal,
     periodoCorte: String(extracted.periodoCorte || periodoSugerido || '').slice(0, 7),
     fechaCorte: String(extracted.fechaCorte || '').trim(),
@@ -1286,31 +1321,23 @@ function analizarTicketImagenConGemini(datos) {
     '}'
   ].join('\n');
 
-  var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent?key=' + encodeURIComponent(apiKey);
-  var response = UrlFetchApp.fetch(endpoint, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { inline_data: { mime_type: mimeType, data: base64Data } },
-            { text: prompt }
-          ]
-        }
-      ],
-      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
-    }),
-    muteHttpExceptions: true
+  var callRes = llamarGeminiConFallback_(apiKey, {
+    contents: [
+      {
+        parts: [
+          { inline_data: { mime_type: mimeType, data: base64Data } },
+          { text: prompt }
+        ]
+      }
+    ],
+    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
   });
 
-  var code = response.getResponseCode();
-  var text = response.getContentText();
-  if (code < 200 || code >= 300) {
-    return { ok: false, error: 'Gemini devolvió HTTP ' + code + ': ' + text.slice(0, 260) };
+  if (!callRes.ok) {
+    return { ok: false, error: 'Gemini devolvió HTTP ' + callRes.code + ' (' + callRes.model + '): ' + String(callRes.text || '').slice(0, 260) };
   }
 
-  var parsedApi = JSON.parse(text);
+  var parsedApi = JSON.parse(callRes.text);
   var outText = parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts
     ? String(parsedApi.candidates[0].content.parts[0].text || '').trim()
     : '';
