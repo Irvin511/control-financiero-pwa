@@ -1,0 +1,278 @@
+import type {
+  AppConfig,
+  ApplyStatementExtractPayload,
+  DashboardData,
+  GeminiStatementAnalysis,
+  IngresoPayload,
+  OfflineQueueItem,
+  PagoPayload,
+  ReceiptScanResult,
+  StatementsResponse,
+  TicketPayload,
+  UploadStatementPayload,
+} from '../types/finance';
+
+const CONFIG_KEY = 'cf_irvin_config_v1';
+const CACHE_KEY = 'cf_irvin_dashboard_cache_v1';
+const STATEMENTS_CACHE_KEY = 'cf_irvin_statements_cache_v1';
+const OFFLINE_QUEUE_KEY = 'cf_irvin_offline_queue_v1';
+
+export function loadOfflineQueue(): OfflineQueueItem[] {
+  try {
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OfflineQueueItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveOfflineQueue(items: OfflineQueueItem[]): void {
+  try {
+    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignorar
+  }
+}
+
+export const DEFAULT_CONFIG: AppConfig = {
+  apiUrl: '',
+  apiToken: '',
+  demoMode: false,
+};
+
+export function loadConfig(): AppConfig {
+  try {
+    const raw = localStorage.getItem(CONFIG_KEY);
+    if (!raw) return { ...DEFAULT_CONFIG };
+    const parsed = JSON.parse(raw);
+    return {
+      apiUrl: String(parsed.apiUrl || '').trim(),
+      apiToken: String(parsed.apiToken || '').trim(),
+      demoMode: Boolean(parsed.demoMode),
+    };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+export function saveConfig(cfg: AppConfig): void {
+  localStorage.setItem(
+    CONFIG_KEY,
+    JSON.stringify({
+      apiUrl: cfg.apiUrl.trim(),
+      apiToken: cfg.apiToken.trim(),
+      demoMode: cfg.demoMode,
+    })
+  );
+}
+
+export function isConfigReady(cfg: AppConfig): boolean {
+  return (
+    Boolean(cfg.apiUrl) &&
+    /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(cfg.apiUrl.trim()) &&
+    Boolean(cfg.apiToken) &&
+    cfg.apiToken.trim() !== '[INSERTAR_TOKEN_SECRETO]'
+  );
+}
+
+export interface CachedDashboard {
+  data: DashboardData;
+  updatedAt: string;
+}
+
+export function loadCachedDashboard(): CachedDashboard | null {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data || !Array.isArray(parsed.data.tarjetas)) return null;
+    return parsed as CachedDashboard;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedDashboard(data: DashboardData): string {
+  const updatedAt = new Date().toISOString();
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ data, updatedAt }));
+  } catch {
+    // Ignorar cuota llena de localStorage
+  }
+  return updatedAt;
+}
+
+export function loadCachedStatements(): StatementsResponse | null {
+  try {
+    const raw = localStorage.getItem(STATEMENTS_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as StatementsResponse;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedStatements(data: StatementsResponse): void {
+  try {
+    localStorage.setItem(STATEMENTS_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignorar
+  }
+}
+
+export function clearLocalCaches(): void {
+  localStorage.removeItem(CACHE_KEY);
+  localStorage.removeItem(STATEMENTS_CACHE_KEY);
+}
+
+async function parseGasJson<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(
+      'Apps Script devolvió HTML en lugar de JSON. Verifica que la URL termine en /exec, que el despliegue permita acceso a "Cualquier persona" y que hayas publicado Codigo_API.gs.'
+    );
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (obj && obj.ok === false) {
+    throw new Error(String(obj.error || 'Error en Google Apps Script'));
+  }
+  if (obj && typeof obj.error === 'string' && obj.error) {
+    throw new Error(obj.error);
+  }
+  return parsed as T;
+}
+
+/**
+ * GET compatible con CORS de Google Apps Script (sin encabezados personalizados).
+ */
+async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<string, string> = {}): Promise<T> {
+  const url = new URL(cfg.apiUrl.trim());
+  url.searchParams.set('api', '1');
+  url.searchParams.set('action', action);
+  url.searchParams.set('token', cfg.apiToken.trim());
+  Object.entries(extraParams).forEach(([k, v]) => {
+    if (v) url.searchParams.set(k, v);
+  });
+
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    redirect: 'follow',
+  });
+
+  if (!res.ok) {
+    throw new Error(`Error HTTP ${res.status} al consultar Google Apps Script.`);
+  }
+  return parseGasJson<T>(res);
+}
+
+/**
+ * POST compatible con CORS de Google Apps Script usando text/plain;charset=utf-8
+ * para evitar bloqueos preflight OPTIONS.
+ */
+async function gasPost<T>(cfg: AppConfig, action: string, data: unknown): Promise<T> {
+  const res = await fetch(cfg.apiUrl.trim(), {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify({
+      token: cfg.apiToken.trim(),
+      action,
+      data,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Error HTTP ${res.status} al escribir en Google Apps Script.`);
+  }
+  return parseGasJson<T>(res);
+}
+
+export async function testConnection(apiUrl: string, apiToken: string) {
+  return gasGet<{
+    ok: boolean;
+    status: string;
+    version: string;
+    spreadsheetName: string;
+    statementsFolderName: string;
+    geminiConfigured?: boolean;
+    geminiModel?: string;
+    serverTime: string;
+  }>({ apiUrl, apiToken, demoMode: false }, 'ping');
+}
+
+export async function fetchDashboard(cfg: AppConfig): Promise<DashboardData> {
+  return gasGet<DashboardData>(cfg, 'dashboard');
+}
+
+export async function fetchStatements(cfg: AppConfig, periodo?: string): Promise<StatementsResponse> {
+  return gasGet<StatementsResponse>(cfg, 'list_statements', periodo ? { periodo } : {});
+}
+
+export async function postTicket(cfg: AppConfig, data: TicketPayload) {
+  return gasPost<{ ok: boolean; idTicket: string; periodoCorte: string; ambito: string }>(cfg, 'ticket', data);
+}
+
+export async function postPagoTDC(cfg: AppConfig, data: PagoPayload) {
+  return gasPost<{ ok: boolean; idPago: string; tarjeta: string; monto: number; periodo: string }>(cfg, 'pago', data);
+}
+
+export async function postIngreso(cfg: AppConfig, data: IngresoPayload) {
+  return gasPost<{ ok: boolean; id: string; tipo: string; monto: number }>(cfg, 'ingreso', data);
+}
+
+export async function postUploadStatement(cfg: AppConfig, data: UploadStatementPayload) {
+  return gasPost<{
+    ok: boolean;
+    fileId: string;
+    fileName: string;
+    viewUrl: string;
+    size: number;
+    periodo: string;
+    tarjeta: string;
+  }>(cfg, 'upload_statement', data);
+}
+
+export async function postAnalyzeStatement(
+  cfg: AppConfig,
+  data: { fileId: string; tarjeta: string; periodo: string }
+): Promise<GeminiStatementAnalysis> {
+  return gasPost<GeminiStatementAnalysis>(cfg, 'analyze_statement', data);
+}
+
+export async function postAnalyzeReceipt(
+  cfg: AppConfig,
+  data: { mimeType: string; base64Data: string }
+): Promise<ReceiptScanResult> {
+  return gasPost<ReceiptScanResult>(cfg, 'analyze_receipt', data);
+}
+
+export async function postApplyStatementExtract(
+  cfg: AppConfig,
+  data: ApplyStatementExtractPayload
+) {
+  return gasPost<{
+    ok: boolean;
+    tarjeta: string;
+    ticketsImportados: number;
+    tarjetaActualizada: boolean;
+    message: string;
+  }>(cfg, 'apply_statement_extract', data);
+}
+
+export async function postEnsurePeriodFolder(cfg: AppConfig, periodo: string) {
+  return gasPost<{ ok: boolean; id: string; periodo: string; url: string }>(cfg, 'ensure_period_folder', { periodo });
+}
+
+export async function postEmailReminder(
+  cfg: AppConfig,
+  data: { tarjeta: string; monto: number; fechaLimite: string; periodo: string; forzar?: boolean }
+) {
+  return gasPost<{ ok: boolean; duplicated: boolean; message: string; sentTo?: string }>(cfg, 'create_reminder', data);
+}

@@ -1,0 +1,1520 @@
+/**
+ * ============================================================================
+ * Control Financiero — Irvin Cano | Backend Puente API (Retrocompatible v2.1)
+ * Google Sheets + Google Drive + Gemini AI (Lectura de Estados de Cuenta PDF)
+ * ============================================================================
+ *
+ * PRINCIPIO DE CERO RUPTURA:
+ * 1. Única fuente de verdad: Google Sheet "Control_Financiero_Irvin_Cano".
+ * 2. Retrocompatibilidad total: si se abre sin `?api=1`, sigue sirviendo
+ *    `Formulario.html` exactamente igual que antes.
+ * 3. Preservación de fórmulas: nunca sobrescribe celdas con fórmula (ej. Col G
+ *    `=E2+F2+I2` ni Col I `=SUMIFS(...)` en Tarjetas) ni borra/sobrescribe PDFs.
+ * 4. Cero escaneo de Gmail: NO usa GmailApp ni lee correos.
+ *
+ * CONFIGURACIÓN ANTES DE PUBLICAR:
+ * 1. En Apps Script -> Configuración del proyecto (⚙️) -> Propiedades del script:
+ *    - `API_TOKEN`: tu clave secreta compartida con la PWA.
+ *    - `GEMINI_API_KEY`: tu API Key de Google AI Studio (https://aistudio.google.com/apikey)
+ *      para habilitar el análisis automático de estados de cuenta PDF con Gemini.
+ *    (Opcionalmente puedes pegarlas en las constantes DEFAULT_* de abajo.)
+ * 2. Implementa como "Aplicación web":
+ *    - Ejecutar como: Yo (tu cuenta)
+ *    - Quién tiene acceso: Cualquier persona (la seguridad la valida API_TOKEN)
+ * 3. Copia la URL `/exec` y tu `API_TOKEN` en la pantalla de Ajustes de la PWA.
+ */
+
+var SPREADSHEET_ID = '1tECVkHfVEqOleWbZ_e5O_Z84ZfvU57GzWd9z4WJsvz0';
+var STATEMENTS_FOLDER_ID = '13CZMpTvW1s7ND5uHxvgUTy2oDEM5zCiU';
+var DEFAULT_API_TOKEN = '[INSERTAR_TOKEN_SECRETO]';
+var DEFAULT_GEMINI_API_KEY = '';
+var GEMINI_MODEL = 'gemini-2.5-flash';
+var MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB límite seguro para base64 en Apps Script
+
+// ----------------------------------------------------------------------------
+// HELPERS INTERNOS Y SEGURIDAD
+// ----------------------------------------------------------------------------
+
+function getSS_() {
+  return SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(SPREADSHEET_ID);
+}
+
+function getApiToken_() {
+  try {
+    var propToken = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
+    if (propToken && String(propToken).trim()) {
+      return String(propToken).trim();
+    }
+  } catch (e) {
+    // Continuar con DEFAULT_API_TOKEN
+  }
+  return String(DEFAULT_API_TOKEN || '').trim();
+}
+
+function getGeminiApiKey_() {
+  try {
+    var propKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+    if (propKey && String(propKey).trim()) {
+      return String(propKey).trim();
+    }
+  } catch (e) {
+    // Continuar con DEFAULT_GEMINI_API_KEY
+  }
+  return String(DEFAULT_GEMINI_API_KEY || '').trim();
+}
+
+function isTokenValid_(providedToken) {
+  var expected = getApiToken_();
+  if (!expected || expected === '[INSERTAR_TOKEN_SECRETO]') {
+    return false;
+  }
+  var given = String(providedToken || '').trim();
+  if (!given || given.length !== expected.length) return false;
+  var diff = 0;
+  for (var i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ given.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function jsonResponse_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function fmtPeriodo_(val, tz) {
+  if (!val) return '';
+  if (val instanceof Date) return Utilities.formatDate(val, tz, 'yyyy-MM');
+  var s = String(val).trim();
+  return /^\d{4}-\d{2}/.test(s) ? s.slice(0, 7) : s;
+}
+
+function fmtFecha_(val, tz) {
+  if (!val) return '';
+  if (val instanceof Date) return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
+  return String(val).trim().slice(0, 10);
+}
+
+function normalizarTexto_(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function sanitizarNombreArchivo_(str) {
+  return String(str || 'Tarjeta')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[()]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function parseFechaNotasEs_(str) {
+  var map = {
+    ene: 0, feb: 1, mar: 2, abr: 3, may: 4, jun: 5,
+    jul: 6, ago: 7, sep: 8, oct: 9, nov: 10, dic: 11
+  };
+  var m = String(str || '').match(/(\d{1,2})-([a-z]{3})-(\d{4})/i);
+  if (!m) return null;
+  var mes = map[m[2].toLowerCase()];
+  if (mes === undefined) return null;
+  return new Date(parseInt(m[3], 10), mes, parseInt(m[1], 10));
+}
+
+function parseNotasTarjeta_(notas) {
+  var mc = String(notas || '').match(/Corte\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
+  var ml = String(notas || '').match(/L[ií]mite\s+pago\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
+  return {
+    corteDt: mc ? parseFechaNotasEs_(mc[1]) : null,
+    limiteDt: ml ? parseFechaNotasEs_(ml[1]) : null
+  };
+}
+
+// ----------------------------------------------------------------------------
+// PUNTOS DE ENTRADA HTTP (RETROCOMPATIBLE + API PWA + GEMINI)
+// ----------------------------------------------------------------------------
+
+function doGet(e) {
+  var params = (e && e.parameter) ? e.parameter : {};
+
+  // MODO RETROCOMPATIBLE: sin ?api=1, sirve Formulario.html exactamente igual
+  if (String(params.api || '') !== '1') {
+    return HtmlService.createHtmlOutputFromFile('Formulario')
+      .setTitle('Control Financiero - Irvin Cano')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
+
+  // MODO API JSON PARA PWA
+  if (!isTokenValid_(params.token)) {
+    return jsonResponse_({
+      ok: false,
+      code: 401,
+      error: 'No autorizado: verifica que API_TOKEN en Ajustes coincida con Codigo_API.gs (y que no sea el placeholder).'
+    });
+  }
+
+  var action = String(params.action || 'dashboard').trim().toLowerCase();
+  try {
+    if (action === 'ping' || action === 'health') {
+      var ss = getSS_();
+      var folder = DriveApp.getFolderById(STATEMENTS_FOLDER_ID);
+      return jsonResponse_({
+        ok: true,
+        status: 'connected',
+        version: '2.2-pwa-gemini',
+        spreadsheetName: ss.getName(),
+        statementsFolderName: folder.getName(),
+        geminiConfigured: !!getGeminiApiKey_(),
+        geminiModel: GEMINI_MODEL,
+        serverTime: new Date().toISOString()
+      });
+    }
+
+    if (action === 'dashboard') {
+      var data = obtenerDatosWebApp();
+      if (data && data.error) {
+        return jsonResponse_({ ok: false, error: data.error });
+      }
+      data.ok = true;
+      data.geminiConfigured = !!getGeminiApiKey_();
+      data.serverTime = new Date().toISOString();
+      return jsonResponse_(data);
+    }
+
+    if (action === 'list_statements') {
+      var resSt = listarEstadosDeCuenta(params.periodo || '');
+      resSt.geminiConfigured = !!getGeminiApiKey_();
+      return jsonResponse_(resSt);
+    }
+
+    if (action === 'catalogos') {
+      var cat = obtenerCatalogos();
+      if (cat && cat.error) return jsonResponse_({ ok: false, error: cat.error });
+      cat.ok = true;
+      return jsonResponse_(cat);
+    }
+
+    return jsonResponse_({ ok: false, error: 'Acción GET no reconocida: ' + action });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: err.message || String(err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    var rawBody = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
+    var payload = JSON.parse(rawBody);
+
+    if (!isTokenValid_(payload.token)) {
+      return jsonResponse_({
+        ok: false,
+        code: 401,
+        error: 'No autorizado: API_TOKEN inválido.'
+      });
+    }
+
+    var action = String(payload.action || '').trim().toLowerCase();
+    var data = payload.data || {};
+
+    if (action === 'ticket') {
+      return jsonResponse_(registrarTicket(data));
+    }
+    if (action === 'pago') {
+      return jsonResponse_(registrarPagoTDC(data));
+    }
+    if (action === 'ingreso') {
+      return jsonResponse_(registrarIngreso(data));
+    }
+    if (action === 'upload_statement') {
+      return jsonResponse_(subirEstadoDeCuenta(data));
+    }
+    if (action === 'analyze_statement') {
+      return jsonResponse_(analizarEstadoDeCuentaConGemini(data));
+    }
+    if (action === 'analyze_receipt') {
+      return jsonResponse_(analizarTicketImagenConGemini(data));
+    }
+    if (action === 'apply_statement_extract') {
+      return jsonResponse_(aplicarExtraccionEstadoCuenta(data));
+    }
+    if (action === 'ensure_period_folder') {
+      return jsonResponse_(asegurarCarpetaPeriodo(data));
+    }
+    if (action === 'create_reminder') {
+      return jsonResponse_(enviarRecordatorioCorreo(data));
+    }
+
+    return jsonResponse_({ ok: false, error: 'Acción POST no reconocida: ' + action });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: err.message || String(err) });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// MENÚ NATIVO DE GOOGLE SHEETS (RETROCOMPATIBLE)
+// ----------------------------------------------------------------------------
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Control Financiero')
+    .addItem('Abrir App Web / Formulario', 'abrirFormulario')
+    .addSeparator()
+    .addItem('Aplicar Quincena a Rollover', 'aplicarQuincenaRollover')
+    .addItem('Marcar Corte como Liquidado', 'marcarCorteLiquidado')
+    .addToUi();
+}
+
+function abrirFormulario() {
+  var html = HtmlService.createHtmlOutputFromFile('Formulario')
+    .setWidth(980)
+    .setHeight(700)
+    .setTitle('Control Financiero - Irvin Cano');
+  SpreadsheetApp.getUi().showModalDialog(html, 'Control Financiero - Irvin Cano');
+}
+
+// ----------------------------------------------------------------------------
+// LECTURA MAESTRA DEL DASHBOARD
+// ----------------------------------------------------------------------------
+
+function obtenerDatosWebApp() {
+  try {
+    var ss = getSS_();
+    var tz = ss.getSpreadsheetTimeZone() || 'America/Mexico_City';
+    var ahora = new Date();
+    var hoySoloFecha = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+
+    // 1. TARJETAS (incluyendo Col I: Cargos_En_Curso)
+    var hojaTarjetas = ss.getSheetByName('Tarjetas');
+    var tarjetas = [];
+    var pagoUltimoCorteTotal = 0;
+    if (hojaTarjetas) {
+      var dataT = hojaTarjetas.getDataRange().getValues();
+      for (var i = 1; i < dataT.length; i++) {
+        var nombre = String(dataT[i][0] || '').trim();
+        if (nombre && nombre.toLowerCase().indexOf('total') === -1) {
+          var pCorte = Number(dataT[i][4]) || 0;
+          var enCurso = Number(dataT[i][8]) || 0;
+          pagoUltimoCorteTotal += pCorte;
+          tarjetas.push({
+            nombre: nombre,
+            corte: Number(dataT[i][2]) || 28,
+            limite: Number(dataT[i][3]) || 0,
+            pagoCorte: Math.round(pCorte * 100) / 100,
+            msi: Math.round((Number(dataT[i][5]) || 0) * 100) / 100,
+            total: Math.round((Number(dataT[i][6]) || 0) * 100) / 100,
+            enCurso: Math.round(enCurso * 100) / 100,
+            notas: String(dataT[i][7] || '')
+          });
+        }
+      }
+    }
+
+    // 2. CATÁLOGOS
+    var hojaCatalogos = ss.getSheetByName('Catálogos');
+    var categorias = [];
+    var cajitaPresupuesto = {};
+    if (hojaCatalogos) {
+      var dataC = hojaCatalogos.getDataRange().getValues();
+      for (var j = 1; j < dataC.length; j++) {
+        var cat = String(dataC[j][0] || '').trim();
+        if (cat && cat.toLowerCase() !== 'total') {
+          var cajita = String(dataC[j][1] || 'Otros').trim();
+          var presMes = Number(dataC[j][3]) || 0;
+          var esNegocio = cat.toLowerCase().indexOf('snackpaws') !== -1 || cajita.toLowerCase().indexOf('snackpaws') !== -1;
+          categorias.push({
+            categoria: cat,
+            cajita: cajita,
+            presupuesto: presMes,
+            tipoPago: String(dataC[j][5] || 'Contado').trim(),
+            ambito: esNegocio ? 'Negocio - SnackPaws' : 'Personal'
+          });
+          cajitaPresupuesto[cajita] = (cajitaPresupuesto[cajita] || 0) + presMes;
+        }
+      }
+    }
+
+    // 3. TICKETS
+    var hojaTickets = ss.getSheetByName('Tickets');
+    var cajitaGasto = {};
+    var snackCatGasto = {};
+    var movimientosContado = [];
+    var ticketMeta = {};
+    var totalContado = 0;
+    var gastosBancoDirecto = 0;
+    var snackGastos = 0;
+    var comprasMSIActivas = 0;
+    if (hojaTickets) {
+      var dataTk = hojaTickets.getDataRange().getValues();
+      for (var k = 1; k < dataTk.length; k++) {
+        var idT = String(dataTk[k][0] || '').trim();
+        if (!idT) continue;
+        var tarjetaTk = String(dataTk[k][2] || '').trim();
+        var catTk = String(dataTk[k][4] || '').trim();
+        var montoTk = Number(dataTk[k][5]) || 0;
+        var tipoPagoTk = String(dataTk[k][6] || '').trim();
+        var cajitaTk = String(dataTk[k][9] || 'Otros').trim();
+        var ambitoTk = String(dataTk[k][12] || 'Personal').trim();
+        if (tarjetaTk === 'Efectivo / Débito') gastosBancoDirecto += montoTk;
+        ticketMeta[idT] = { monto: montoTk, plazo: Number(dataTk[k][7]) || 1 };
+        if (tipoPagoTk === 'MSI') {
+          comprasMSIActivas++;
+        } else {
+          totalContado += montoTk;
+          movimientosContado.push({
+            id: idT,
+            fecha: fmtFecha_(dataTk[k][1], tz),
+            tarjeta: tarjetaTk,
+            concepto: String(dataTk[k][3] || '').trim(),
+            categoria: catTk,
+            monto: Math.round(montoTk * 100) / 100,
+            tipoPago: tipoPagoTk,
+            periodo: fmtPeriodo_(dataTk[k][8], tz),
+            ambito: ambitoTk,
+            notas: String(dataTk[k][10] || '').trim()
+          });
+        }
+        if (ambitoTk === 'Negocio - SnackPaws') {
+          snackGastos += montoTk;
+          snackCatGasto[catTk] = (snackCatGasto[catTk] || 0) + montoTk;
+        } else {
+          cajitaGasto[cajitaTk] = (cajitaGasto[cajitaTk] || 0) + montoTk;
+        }
+      }
+    }
+    movimientosContado.reverse();
+
+    // 4. MSI_CUOTAS
+    var hojaMSI = ss.getSheetByName('MSI_Cuotas');
+    var msiPorMes = {};
+    var msiPorTicket = {};
+    var cuotasMSIPendientesCount = 0;
+    if (hojaMSI) {
+      var dataM = hojaMSI.getDataRange().getValues();
+      for (var m = 1; m < dataM.length; m++) {
+        if (String(dataM[m][6] || '').trim() !== 'Pendiente') continue;
+        cuotasMSIPendientesCount++;
+        var idM = String(dataM[m][0] || '').trim();
+        var montoM = Number(dataM[m][4]) || 0;
+        var periodoM = fmtPeriodo_(dataM[m][5], tz);
+        if (periodoM) msiPorMes[periodoM] = (msiPorMes[periodoM] || 0) + montoM;
+        if (!msiPorTicket[idM]) {
+          var metaTk = ticketMeta[idM] || {};
+          msiPorTicket[idM] = {
+            idTicket: idM,
+            concepto: String(dataM[m][2] || '').trim(),
+            tarjeta: String(dataM[m][1] || '').trim(),
+            cuotas: 0,
+            plazoTotal: metaTk.plazo || 0,
+            pagoMensual: Math.round(montoM * 100) / 100,
+            saldo: 0,
+            montoOriginal: Math.round((metaTk.monto || 0) * 100) / 100,
+            fin: periodoM
+          };
+        }
+        msiPorTicket[idM].cuotas += 1;
+        msiPorTicket[idM].saldo = Math.round((msiPorTicket[idM].saldo + montoM) * 100) / 100;
+        if (periodoM > msiPorTicket[idM].fin) msiPorTicket[idM].fin = periodoM;
+      }
+    }
+
+    var periodos = Object.keys(msiPorMes).sort().slice(0, 12);
+    var msiMensual = [];
+    for (var p = 0; p < periodos.length; p++) {
+      msiMensual.push({
+        mes: periodos[p].slice(2),
+        periodo: periodos[p],
+        monto: Math.round(msiPorMes[periodos[p]] * 100) / 100
+      });
+    }
+
+    var bolaDeNieve = [];
+    for (var key in msiPorTicket) {
+      if (msiPorTicket.hasOwnProperty(key)) bolaDeNieve.push(msiPorTicket[key]);
+    }
+    bolaDeNieve.sort(function(a, b) { return (a.cuotas - b.cuotas) || (a.saldo - b.saldo); });
+
+    // 5. FONDO_Y_ROLLOVER
+    var hojaFondo = ss.getSheetByName('Fondo_y_Rollover');
+    var futuroProteccion = 0, fondoEmergencia = 0, pprPagado = 0, finsusTotal = 0, saldoSiVale = 0;
+    if (hojaFondo) {
+      var dataF = hojaFondo.getDataRange().getValues();
+      for (var f = 1; f < dataF.length; f++) {
+        var idR = String(dataF[f][0] || '').trim();
+        var acum = Number(dataF[f][8]) || 0;
+        if (String(dataF[f][2] || '').trim() === 'Futuro y Protección') futuroProteccion += acum;
+        if (idR === 'ROL-001') fondoEmergencia = acum;
+        if (idR === 'ROL-002') pprPagado = acum;
+        if (idR === 'ROL-004') finsusTotal = acum;
+        if (idR === 'ROL-005') saldoSiVale = acum;
+      }
+    }
+
+    // 6. OTROS_INGRESOS
+    var hojaOI = ss.getSheetByName('Otros_Ingresos');
+    var ventasSnackPaws = 0;
+    var otrosIngresosTotal = 0;
+    if (hojaOI) {
+      var dataOI = hojaOI.getDataRange().getValues();
+      for (var oi = 1; oi < dataOI.length; oi++) {
+        var tipoOI = String(dataOI[oi][2] || '').trim();
+        var montoOI = Number(dataOI[oi][4]) || 0;
+        if (tipoOI === 'Venta SnackPaws') ventasSnackPaws += montoOI;
+        if (tipoOI === 'Ingreso Variable / Extra') otrosIngresosTotal += montoOI;
+      }
+    }
+
+    // 7. PAGOS_TDC
+    var hojaPT = ss.getSheetByName('Pagos_TDC');
+    var pagosTDCTotal = 0;
+    if (hojaPT) {
+      var dataPT = hojaPT.getDataRange().getValues();
+      for (var pt = 1; pt < dataPT.length; pt++) {
+        pagosTDCTotal += Number(dataPT[pt][4]) || 0;
+      }
+    }
+
+    // 8. PRESUPUESTOS Y DISPONIBLE REAL EN BANCO
+    var hojaPres = ss.getSheetByName('Presupuestos');
+    var nominaMes = hojaPres ? (Number(hojaPres.getRange('C3').getValue()) || 0) : 0;
+    var otrosIngresosMesPres = hojaPres ? (Number(hojaPres.getRange('C5').getValue()) || 0) : 0;
+    var ingresoTotalPres = hojaPres ? (Number(hojaPres.getRange('C6').getValue()) || 0) : 0;
+
+    var c6YaIncluyeOtros = (otrosIngresosMesPres > 0 && Math.abs(ingresoTotalPres - (nominaMes + otrosIngresosMesPres)) < 0.05);
+    var ingresoNeto = ingresoTotalPres;
+    var otrosIngresosParaBanco = c6YaIncluyeOtros ? 0 : otrosIngresosTotal;
+    var disponibleBanco = ingresoNeto + ventasSnackPaws + otrosIngresosParaBanco - pagosTDCTotal - gastosBancoDirecto;
+
+    // 9. RESUMEN_CORTES + RECORDATORIOS INTELIGENTES
+    var hojaResumen = ss.getSheetByName('Resumen_Cortes');
+    var resumenPendientePorTarjeta = {};
+    if (hojaResumen) {
+      var dataR = hojaResumen.getDataRange().getValues();
+      for (var r = 1; r < dataR.length; r++) {
+        var perR = fmtPeriodo_(dataR[r][0], tz);
+        var tarR = String(dataR[r][1] || '').trim();
+        var estR = String(dataR[r][5] || '').trim();
+        if (!tarR) continue;
+        if (estR === 'Pendiente' && !resumenPendientePorTarjeta[tarR]) {
+          resumenPendientePorTarjeta[tarR] = {
+            periodo: perR,
+            totalResumen: Math.round((Number(dataR[r][4]) || 0) * 100) / 100,
+            estado: estR
+          };
+        }
+      }
+    }
+
+    var recordatorios = [];
+    for (var ti = 0; ti < tarjetas.length; ti++) {
+      var tCard = tarjetas[ti];
+      if ((Number(tCard.pagoCorte) || 0) <= 0) continue;
+      var parsed = parseNotasTarjeta_(tCard.notas);
+      var limDt = parsed.limiteDt;
+      var corteDt = parsed.corteDt;
+      var cicloProyectado = false;
+
+      // Calcular intervalo real corte -> límite de esta tarjeta (default 20 días)
+      var gapDias = 20;
+      if (corteDt && limDt) {
+        var diffGap = Math.round((limDt.getTime() - corteDt.getTime()) / 86400000);
+        if (diffGap >= 10 && diffGap <= 35) gapDias = diffGap;
+      }
+
+      // Si las Notas aún tienen fecha de un ciclo anterior ya cerrado, proyectar al ciclo vigente
+      var corteReciente = hoySoloFecha.getDate() >= (tCard.corte || 28)
+        ? new Date(hoySoloFecha.getFullYear(), hoySoloFecha.getMonth(), tCard.corte || 28)
+        : new Date(hoySoloFecha.getFullYear(), hoySoloFecha.getMonth() - 1, tCard.corte || 28);
+      if (limDt && limDt.getTime() < corteReciente.getTime()) {
+        corteDt = corteReciente;
+        limDt = new Date(corteReciente.getTime() + gapDias * 86400000);
+        cicloProyectado = true;
+      }
+
+      var diasRestantes = limDt ? Math.round((limDt.getTime() - hoySoloFecha.getTime()) / 86400000) : 999;
+      var semaforo = 'holgado';
+      if (diasRestantes <= 0) semaforo = 'vencido';
+      else if (diasRestantes <= 5) semaforo = 'urgente';
+      else if (diasRestantes <= 10) semaforo = 'proximo';
+
+      var resInfo = resumenPendientePorTarjeta[tCard.nombre] || null;
+      var periodoCorteRec = cicloProyectado && corteDt
+        ? fmtPeriodo_(corteDt, tz)
+        : (resInfo ? resInfo.periodo : (corteDt ? fmtPeriodo_(corteDt, tz) : Utilities.formatDate(ahora, tz, 'yyyy-MM')));
+
+      recordatorios.push({
+        tarjeta: tCard.nombre,
+        montoCorte: tCard.pagoCorte,
+        diaCorte: tCard.corte,
+        fechaCorteISO: corteDt ? fmtFecha_(corteDt, tz) : '',
+        fechaLimiteISO: limDt ? fmtFecha_(limDt, tz) : '',
+        diasRestantes: diasRestantes,
+        semaforo: semaforo,
+        periodoCorte: periodoCorteRec,
+        estadoCorte: resInfo ? resInfo.estado : 'Pendiente',
+        notas: tCard.notas,
+        cicloProyectado: cicloProyectado
+      });
+    }
+    recordatorios.sort(function(a, b) { return a.diasRestantes - b.diasRestantes; });
+
+    // 10. CAJITAS Y SNACKPAWS
+    var cajitasOrden = [
+      'Casa y Servicios', 'Comunicación', 'Despensa y Comida',
+      'Gustos y Café', 'Transporte', 'Deudas y MSI', 'Futuro y Protección'
+    ];
+    var cajitas = [];
+    for (var c = 0; c < cajitasOrden.length; c++) {
+      var nc = cajitasOrden[c];
+      cajitas.push({
+        nombre: nc,
+        presupuesto: Math.round((cajitaPresupuesto[nc] || 0) * 100) / 100,
+        gasto: Math.round((cajitaGasto[nc] || 0) * 100) / 100
+      });
+    }
+
+    var snackCats = [];
+    var snackPresTotal = 0;
+    for (var sc = 0; sc < categorias.length; sc++) {
+      if (categorias[sc].ambito === 'Negocio - SnackPaws') {
+        var ncat = categorias[sc].categoria;
+        snackPresTotal += categorias[sc].presupuesto;
+        snackCats.push({
+          nombre: ncat,
+          presupuesto: categorias[sc].presupuesto,
+          gastado: Math.round((snackCatGasto[ncat] || 0) * 100) / 100
+        });
+      }
+    }
+    if (!snackPresTotal) snackPresTotal = 2000;
+
+    var mesActualKey = Utilities.formatDate(ahora, tz, 'yyyy-MM');
+    var cuotasMesActual = msiPorMes[mesActualKey] || msiPorMes['2026-12'] || (msiMensual[0] ? msiMensual[0].monto : 0);
+    var cuotasJun27 = msiPorMes['2027-06'] || 0;
+
+    return JSON.parse(JSON.stringify({
+      tarjetas: tarjetas,
+      categorias: categorias,
+      msiMensual: msiMensual,
+      bolaDeNieve: bolaDeNieve,
+      movimientosContado: movimientosContado,
+      totalContado: Math.round(totalContado * 100) / 100,
+      cajitas: cajitas,
+      snackPaws: {
+        ventas: Math.round(ventasSnackPaws * 100) / 100,
+        gastos: Math.round(snackGastos * 100) / 100,
+        presupuesto: snackPresTotal,
+        categorias: snackCats
+      },
+      recordatorios: recordatorios,
+      kpis: {
+        cuotasDic: Math.round(cuotasMesActual * 100) / 100,
+        periodoActual: mesActualKey,
+        alivioJun27: Math.round(Math.max(0, cuotasMesActual - cuotasJun27) * 100) / 100,
+        pagoUltimoCorte: Math.round(pagoUltimoCorteTotal * 100) / 100,
+        ingresoNeto: Math.round(ingresoNeto * 100) / 100,
+        nominaMes: Math.round(nominaMes * 100) / 100,
+        otrosIngresosMes: Math.round(otrosIngresosMesPres * 100) / 100,
+        ventasSnackPaws: Math.round(ventasSnackPaws * 100) / 100,
+        pagosTDCTotal: Math.round(pagosTDCTotal * 100) / 100,
+        gastosBancoDirecto: Math.round(gastosBancoDirecto * 100) / 100,
+        disponibleBanco: Math.round(disponibleBanco * 100) / 100,
+        futuroProteccion: Math.round(futuroProteccion * 100) / 100,
+        fondoEmergencia: Math.round(fondoEmergencia * 100) / 100,
+        pprPagado: Math.round(pprPagado * 100) / 100,
+        finsusTotal: Math.round(finsusTotal * 100) / 100,
+        saldoSiVale: Math.round(saldoSiVale * 100) / 100,
+        otrosIngresos: Math.round(otrosIngresosTotal * 100) / 100,
+        comprasMSIActivas: comprasMSIActivas,
+        cuotasMSIPendientes: cuotasMSIPendientesCount
+      }
+    }));
+  } catch (e) {
+    return { error: e.message || String(e) };
+  }
+}
+
+function obtenerCatalogos() {
+  var d = obtenerDatosWebApp();
+  if (d && d.error) return d;
+  var tarjetas = d.tarjetas.slice();
+  tarjetas.push({ nombre: 'Sí Vale (Vales)', corte: 30 });
+  tarjetas.push({ nombre: 'Efectivo / Débito', corte: 28 });
+  return { tarjetas: tarjetas, categorias: d.categorias };
+}
+
+// ----------------------------------------------------------------------------
+// ESCRITURAS SEGURAS AL GOOGLE SHEET (CERO SOBRESCRITURA DE FÓRMULAS)
+// ----------------------------------------------------------------------------
+
+function calcularPeriodoCorte(fechaStr, diaCorte) {
+  var p = fechaStr.split('-');
+  var anio = parseInt(p[0], 10);
+  var mes = parseInt(p[1], 10);
+  var dia = parseInt(p[2], 10);
+  if (dia > diaCorte) {
+    mes += 1;
+    if (mes > 12) { mes = 1; anio += 1; }
+  }
+  return anio + '-' + ('0' + mes).slice(-2);
+}
+
+function sumarMeses(periodoStr, mesesExtra) {
+  var p = periodoStr.split('-');
+  var anio = parseInt(p[0], 10);
+  var mes = parseInt(p[1], 10) + mesesExtra;
+  anio += Math.floor((mes - 1) / 12);
+  mes = ((mes - 1) % 12) + 1;
+  return anio + '-' + ('0' + mes).slice(-2);
+}
+
+function registrarTicket(datos) {
+  var ss = getSS_();
+  var hojaTickets = ss.getSheetByName('Tickets');
+  var hojaMSI = ss.getSheetByName('MSI_Cuotas');
+  var hojaTarjetas = ss.getSheetByName('Tarjetas');
+  if (!hojaTickets) return { ok: false, error: 'No se encontró la hoja Tickets.' };
+
+  var diaCorte = 28;
+  if (hojaTarjetas) {
+    var dataT = hojaTarjetas.getDataRange().getValues();
+    for (var i = 1; i < dataT.length; i++) {
+      if (String(dataT[i][0]).trim() === datos.tarjeta) {
+        diaCorte = Number(dataT[i][2]) || 28;
+        break;
+      }
+    }
+  }
+  var ambito = datos.ambito || 'Personal';
+  var prefijo = datos.prefijo || (ambito === 'Negocio - SnackPaws' ? 'TCK-SP-' : (datos.tipoPago === 'MSI' ? 'TCK-MSI-' : 'TCK-'));
+  var idTicket = prefijo + Math.floor(100000 + Math.random() * 900000);
+  var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
+  if (monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+  var plazo = datos.tipoPago === 'MSI' ? (parseInt(datos.plazo, 10) || 1) : 1;
+  var fecha = String(datos.fecha || Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone() || 'America/Mexico_City', 'yyyy-MM-dd')).slice(0, 10);
+  var periodoCorte = datos.periodoCorte || calcularPeriodoCorte(fecha, diaCorte);
+
+  hojaTickets.appendRow([
+    idTicket, fecha, datos.tarjeta, datos.concepto, datos.categoria,
+    monto, datos.tipoPago, plazo, periodoCorte, datos.cajita || 'Otros',
+    datos.notas || '', '', ambito
+  ]);
+
+  if (datos.tipoPago === 'MSI' && plazo > 1 && hojaMSI) {
+    var cuota = Math.round((monto / plazo) * 100) / 100;
+    for (var m = 0; m < plazo; m++) {
+      hojaMSI.appendRow([
+        idTicket, datos.tarjeta, datos.concepto, (m + 1) + ' de ' + plazo,
+        cuota, sumarMeses(periodoCorte, m), 'Pendiente', datos.cajita || 'Deudas y MSI', datos.notas || ''
+      ]);
+    }
+  }
+  return { ok: true, idTicket: idTicket, periodoCorte: periodoCorte, ambito: ambito };
+}
+
+function registrarIngreso(datos) {
+  var ss = getSS_();
+  var tz = ss.getSpreadsheetTimeZone() || 'America/Mexico_City';
+  var tipo = datos.tipo || 'Nómina Quincenal';
+  var fecha = String(datos.fecha || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')).slice(0, 10);
+  var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
+  if (monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+  var concepto = datos.concepto || tipo;
+  var notas = datos.notas || '';
+
+  if (tipo === 'Nómina Quincenal') {
+    var hojaNom = ss.getSheetByName('Ingresos_Nomina');
+    if (hojaNom) hojaNom.appendRow([fecha, concepto, 13600, monto, notas || 'Registro desde PWA']);
+    return { ok: true, id: 'NOM', tipo: tipo, monto: monto };
+  }
+  var hojaOI = ss.getSheetByName('Otros_Ingresos');
+  var idIng = 'ING-' + Math.floor(100000 + Math.random() * 900000);
+  if (hojaOI) {
+    hojaOI.appendRow([
+      idIng, fecha, tipo, concepto, monto,
+      tipo === 'Recarga Sí Vale' ? 'Sí Vale (Vales)' : 'Cuenta Bancaria',
+      notas
+    ]);
+  }
+  return { ok: true, id: idIng, tipo: tipo, monto: monto };
+}
+
+function registrarPagoTDC(datos) {
+  var ss = getSS_();
+  var tz = ss.getSpreadsheetTimeZone() || 'America/Mexico_City';
+  var fecha = String(datos.fecha || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd')).slice(0, 10);
+  var tarjeta = String(datos.tarjeta || '').trim();
+  var periodo = String(datos.periodo || '').trim();
+  var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
+  if (!tarjeta || monto <= 0) return { ok: false, error: 'Tarjeta y monto válidos son obligatorios.' };
+
+  var origen = String(datos.origen || 'Ingresos en Banco').trim();
+  var notas = String(datos.notas || '').trim();
+  var idPago = 'PAG-' + Math.floor(100000 + Math.random() * 900000);
+
+  var hojaPagos = ss.getSheetByName('Pagos_TDC');
+  if (hojaPagos) hojaPagos.appendRow([idPago, fecha, tarjeta, periodo, monto, origen, notas]);
+
+  // Actualizar Tarjetas SIN sobrescribir fórmulas existentes (ej. Col G `=E2+F2+I2`)
+  var hojaTarjetas = ss.getSheetByName('Tarjetas');
+  if (hojaTarjetas) {
+    var dataT = hojaTarjetas.getDataRange().getValues();
+    for (var i = 1; i < dataT.length; i++) {
+      if (String(dataT[i][0]).trim() === tarjeta) {
+        var pagoAct = Number(dataT[i][4]) || 0;
+        var deudaAct = Number(dataT[i][6]) || 0;
+        var cellE = hojaTarjetas.getRange(i + 1, 5);
+        var cellG = hojaTarjetas.getRange(i + 1, 7);
+        if (!cellE.getFormula()) {
+          cellE.setValue(Math.max(0, Math.round((pagoAct - monto) * 100) / 100));
+        }
+        if (!cellG.getFormula()) {
+          cellG.setValue(Math.max(0, Math.round((deudaAct - monto) * 100) / 100));
+        }
+        break;
+      }
+    }
+  }
+
+  var hojaMSI = ss.getSheetByName('MSI_Cuotas');
+  if (hojaMSI && periodo) {
+    var dM = hojaMSI.getDataRange().getValues();
+    for (var m = 1; m < dM.length; m++) {
+      if (String(dM[m][1]).trim() === tarjeta && fmtPeriodo_(dM[m][5], tz) === periodo) {
+        hojaMSI.getRange(m + 1, 7).setValue('Pagado');
+      }
+    }
+  }
+
+  var hojaResumen = ss.getSheetByName('Resumen_Cortes');
+  if (hojaResumen && periodo) {
+    var dR = hojaResumen.getDataRange().getValues();
+    for (var r = 1; r < dR.length; r++) {
+      if (fmtPeriodo_(dR[r][0], tz) === periodo && String(dR[r][1]).trim() === tarjeta) {
+        hojaResumen.getRange(r + 1, 6).setValue('Liquidado');
+      }
+    }
+  }
+
+  return { ok: true, idPago: idPago, tarjeta: tarjeta, monto: monto, periodo: periodo };
+}
+
+// ----------------------------------------------------------------------------
+// GESTIÓN DE ESTADOS DE CUENTA EN GOOGLE DRIVE (CERO BORRADO / CERO SOBRESCRITURA)
+// ----------------------------------------------------------------------------
+
+function obtenerTarjetasActivas_() {
+  var ss = getSS_();
+  var hojaTarjetas = ss.getSheetByName('Tarjetas');
+  var list = [];
+  if (hojaTarjetas) {
+    var dataT = hojaTarjetas.getDataRange().getValues();
+    for (var i = 1; i < dataT.length; i++) {
+      var nom = String(dataT[i][0] || '').trim();
+      if (nom && nom.toLowerCase().indexOf('total') === -1) {
+        list.push(nom);
+      }
+    }
+  }
+  return list;
+}
+
+function obtenerKeywordsTarjeta_(nombreTarjeta) {
+  var norm = normalizarTexto_(nombreTarjeta);
+  var digitsMatch = nombreTarjeta.match(/\((\d{4})\)/);
+  var digits = digitsMatch ? digitsMatch[1] : '';
+  var keys = [];
+  if (digits) keys.push(digits);
+
+  if (norm.indexOf('costco') !== -1) keys.push('costco');
+  else if (norm.indexOf('banamex oro') !== -1) keys.push('banamex oro', 'oro 8773', 'citibanamex oro');
+  else if (norm.indexOf('volaris') !== -1 || norm.indexOf('invex') !== -1) keys.push('invex', 'volaris');
+  else if (norm.indexOf('bbva') !== -1) keys.push('bbva', 'bancomer');
+  else if (norm.indexOf('mercado pago') !== -1) keys.push('mercado pago', 'mercadopago');
+  else if (norm.indexOf('vexi') !== -1) keys.push('vexi');
+  else if (norm.indexOf('rappi') !== -1) keys.push('rappi', 'rappicard');
+  else if (norm.indexOf('nu oro') !== -1) keys.push('nu oro', 'nu_oro', 'nubank', ' nu ');
+  else if (norm.indexOf('plata') !== -1) keys.push('plata');
+  else if (norm.indexOf('hsbc zero') !== -1) keys.push('hsbc zero', 'hsbc_zero', 'zero');
+  else if (norm.indexOf('hsbc viva') !== -1) keys.push('hsbc viva', 'hsbc_viva', 'viva');
+  else if (norm.indexOf('f credit') !== -1 || norm.indexOf('f_credit') !== -1) keys.push('f credit', 'f_credit', 'fcredit');
+  else if (norm.indexOf('openbank') !== -1) keys.push('openbank', 'open bank');
+
+  keys.push(sanitizarNombreArchivo_(nombreTarjeta).toLowerCase());
+  return keys;
+}
+
+function archivoCorrespondeATarjeta_(fileName, nombreTarjeta) {
+  var rawLower = ' ' + String(fileName || '').toLowerCase() + ' ';
+  var normFile = ' ' + normalizarTexto_(fileName) + ' ';
+  var keys = obtenerKeywordsTarjeta_(nombreTarjeta);
+  for (var i = 0; i < keys.length; i++) {
+    var kw = keys[i];
+    if (!kw) continue;
+    if (rawLower.indexOf(kw) !== -1 || normFile.indexOf(kw) !== -1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function listarEstadosDeCuenta(periodoSolicitado) {
+  var rootFolder = DriveApp.getFolderById(STATEMENTS_FOLDER_ID);
+  var subFoldersIt = rootFolder.getFolders();
+  var carpetas = [];
+
+  while (subFoldersIt.hasNext()) {
+    var folder = subFoldersIt.next();
+    var fname = folder.getName();
+    var filesIt = folder.getFiles();
+    var archivos = [];
+
+    while (filesIt.hasNext()) {
+      var file = filesIt.next();
+      if (file.isTrashed()) continue;
+      var mime = file.getMimeType();
+      var name = file.getName();
+      if (mime === 'application/pdf' || /\.pdf$/i.test(name)) {
+        archivos.push({
+          id: file.getId(),
+          name: name,
+          url: file.getUrl(),
+          size: file.getSize(),
+          mimeType: mime,
+          updated: file.getLastUpdated().toISOString()
+        });
+      }
+    }
+    archivos.sort(function(a, b) { return b.updated.localeCompare(a.updated); });
+
+    carpetas.push({
+      id: folder.getId(),
+      periodo: fname,
+      url: folder.getUrl(),
+      totalArchivos: archivos.length,
+      archivos: archivos
+    });
+  }
+
+  carpetas.sort(function(a, b) { return b.periodo.localeCompare(a.periodo); });
+
+  var periodoActivo = String(periodoSolicitado || '').trim();
+  if (!periodoActivo && carpetas.length > 0) {
+    periodoActivo = carpetas[0].periodo;
+  }
+  if (!periodoActivo) {
+    periodoActivo = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'America/Mexico_City', 'yyyy-MM');
+  }
+
+  var carpetaActiva = null;
+  for (var c = 0; c < carpetas.length; c++) {
+    if (carpetas[c].periodo === periodoActivo) {
+      carpetaActiva = carpetas[c];
+      break;
+    }
+  }
+  var archivosPeriodo = carpetaActiva ? carpetaActiva.archivos : [];
+  var tarjetasActivas = obtenerTarjetasActivas_();
+  var cobertura = [];
+  var cubiertas = 0;
+
+  for (var t = 0; t < tarjetasActivas.length; t++) {
+    var tName = tarjetasActivas[t];
+    var matchedFile = null;
+    for (var a = 0; a < archivosPeriodo.length; a++) {
+      if (archivoCorrespondeATarjeta_(archivosPeriodo[a].name, tName)) {
+        matchedFile = archivosPeriodo[a];
+        break;
+      }
+    }
+    if (matchedFile) cubiertas++;
+    cobertura.push({
+      tarjeta: tName,
+      cubierto: !!matchedFile,
+      archivo: matchedFile
+    });
+  }
+
+  return {
+    ok: true,
+    rootFolderId: STATEMENTS_FOLDER_ID,
+    rootFolderUrl: rootFolder.getUrl(),
+    periodoActivo: periodoActivo,
+    carpetas: carpetas,
+    cobertura: cobertura,
+    resumenCobertura: {
+      totalTarjetas: tarjetasActivas.length,
+      cubiertas: cubiertas,
+      faltantes: Math.max(0, tarjetasActivas.length - cubiertas)
+    }
+  };
+}
+
+function obtenerOCrearSubcarpeta_(periodo) {
+  var rootFolder = DriveApp.getFolderById(STATEMENTS_FOLDER_ID);
+  var it = rootFolder.getFoldersByName(periodo);
+  if (it.hasNext()) {
+    return it.next();
+  }
+  return rootFolder.createFolder(periodo);
+}
+
+function asegurarCarpetaPeriodo(datos) {
+  var periodo = String((datos && datos.periodo) || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(periodo)) {
+    return { ok: false, error: 'Formato de periodo inválido. Usa YYYY-MM (ej. 2026-12).' };
+  }
+  var folder = obtenerOCrearSubcarpeta_(periodo);
+  return { ok: true, id: folder.getId(), periodo: periodo, url: folder.getUrl() };
+}
+
+function subirEstadoDeCuenta(datos) {
+  var periodo = String(datos.periodo || '').trim();
+  var tarjeta = String(datos.tarjeta || '').trim();
+  var mimeType = String(datos.mimeType || 'application/pdf').trim();
+  var base64Data = String(datos.base64Data || '').trim();
+
+  if (!/^\d{4}-\d{2}$/.test(periodo)) {
+    return { ok: false, error: 'Periodo inválido. Debe tener formato YYYY-MM.' };
+  }
+  if (!tarjeta) {
+    return { ok: false, error: 'Selecciona la tarjeta correspondiente al estado de cuenta.' };
+  }
+  if (mimeType !== 'application/pdf' && !/\.pdf$/i.test(String(datos.fileName || ''))) {
+    return { ok: false, error: 'Solo se permiten archivos PDF.' };
+  }
+  if (!base64Data) {
+    return { ok: false, error: 'No se recibió contenido del archivo PDF.' };
+  }
+
+  var commaIdx = base64Data.indexOf(',');
+  if (commaIdx !== -1) {
+    base64Data = base64Data.slice(commaIdx + 1);
+  }
+
+  var bytes = Utilities.base64Decode(base64Data);
+  if (bytes.length > MAX_PDF_BYTES) {
+    return { ok: false, error: 'El archivo PDF supera el límite seguro de 15 MB.' };
+  }
+
+  var folder = obtenerOCrearSubcarpeta_(periodo);
+  var baseName = sanitizarNombreArchivo_(tarjeta) + '_' + periodo;
+  var finalName = baseName + '.pdf';
+
+  // NUNCA borrar ni sobrescribir: agregar sufijo incremental si ya existe
+  var suffix = 2;
+  while (folder.getFilesByName(finalName).hasNext()) {
+    finalName = baseName + '_' + suffix + '.pdf';
+    suffix++;
+  }
+
+  var blob = Utilities.newBlob(bytes, 'application/pdf', finalName);
+  var created = folder.createFile(blob);
+
+  return {
+    ok: true,
+    fileId: created.getId(),
+    fileName: created.getName(),
+    viewUrl: created.getUrl(),
+    size: created.getSize(),
+    periodo: periodo,
+    tarjeta: tarjeta
+  };
+}
+
+// ----------------------------------------------------------------------------
+// INTEGRACIÓN GEMINI AI: ANÁLISIS DE ESTADOS DE CUENTA PDF + IMPORTACIÓN SEGURA
+// ----------------------------------------------------------------------------
+
+function obtenerMapaCatalogos_() {
+  var ss = getSS_();
+  var hoja = ss.getSheetByName('Catálogos');
+  var lista = [];
+  var mapa = {};
+  if (hoja) {
+    var data = hoja.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      var cat = String(data[i][0] || '').trim();
+      if (!cat || cat.toLowerCase() === 'total') continue;
+      var cajita = String(data[i][1] || 'Otros').trim();
+      var esNegocio = cat.toLowerCase().indexOf('snackpaws') !== -1 || cajita.toLowerCase().indexOf('snackpaws') !== -1;
+      lista.push(cat);
+      mapa[cat] = { cajita: cajita, ambito: esNegocio ? 'Negocio - SnackPaws' : 'Personal' };
+    }
+  }
+  return { lista: lista, mapa: mapa };
+}
+
+function obtenerFirmasTicketsExistentes_(tarjetaFiltro) {
+  var ss = getSS_();
+  var tz = ss.getSpreadsheetTimeZone() || 'America/Mexico_City';
+  var hoja = ss.getSheetByName('Tickets');
+  var firmas = {};
+  if (!hoja) return firmas;
+  var data = hoja.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    var tarj = String(data[i][2] || '').trim();
+    if (tarjetaFiltro && tarj !== tarjetaFiltro) continue;
+    var fecha = fmtFecha_(data[i][1], tz);
+    var monto = (Math.round((Number(data[i][5]) || 0) * 100) / 100).toFixed(2);
+    firmas[tarj + '|' + fecha + '|' + monto] = true;
+  }
+  return firmas;
+}
+
+function analizarEstadoDeCuentaConGemini(datos) {
+  var apiKey = getGeminiApiKey_();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: 'GEMINI_API_KEY no está configurada en Apps Script. Agrégala en Configuración del proyecto -> Propiedades del script con clave GEMINI_API_KEY.'
+    };
+  }
+
+  var fileId = String(datos.fileId || '').trim();
+  var tarjetaSugerida = String(datos.tarjeta || '').trim();
+  var periodoSugerido = String(datos.periodo || '').trim();
+
+  if (!fileId) {
+    return { ok: false, error: 'Falta fileId del archivo PDF en Google Drive.' };
+  }
+
+  var file = DriveApp.getFileById(fileId);
+  var blob = file.getBlob();
+  var bytes = blob.getBytes();
+  if (bytes.length > MAX_PDF_BYTES) {
+    return { ok: false, error: 'El PDF excede 15 MB para análisis directo con Gemini.' };
+  }
+
+  var base64Pdf = Utilities.base64Encode(bytes);
+  var tarjetasActivas = obtenerTarjetasActivas_();
+  var catInfo = obtenerMapaCatalogos_();
+
+  var prompt = [
+    'Eres un auditor financiero experto en estados de cuenta de tarjetas de crédito en México (MXN).',
+    'Analiza el PDF adjunto y extrae ÚNICAMENTE datos verificables presentes en el documento.',
+    'Tarjetas válidas del usuario: ' + tarjetasActivas.join(', ') + '.',
+    'Categorías válidas del usuario: ' + catInfo.lista.join(', ') + ' (si no coincide claramente, usa "Otros").',
+    'Tarjeta sugerida por el usuario: "' + tarjetaSugerida + '". Periodo sugerido: "' + periodoSugerido + '".',
+    '',
+    'Devuelve EXCLUSIVAMENTE un objeto JSON válido (sin markdown ni texto extra) con esta estructura exacta:',
+    '{',
+    '  "tarjetaDetectada": "nombre exacto de la lista de tarjetas válidas",',
+    '  "periodoCorte": "YYYY-MM",',
+    '  "fechaCorte": "DD-mmm-YYYY en español minúsculas ej. 26-nov-2026 o vacío",',
+    '  "fechaLimitePago": "DD-mmm-YYYY en español minúsculas ej. 16-dic-2026 o vacío",',
+    '  "pagoParaNoGenerarIntereses": 0.00,',
+    '  "pagoMinimo": 0.00,',
+    '  "saldoTotal": 0.00,',
+    '  "saldoMsiDetectado": 0.00,',
+    '  "resumenBreve": "1-2 frases cortas resumiendo el corte y hallazgos clave",',
+    '  "comprasContado": [',
+    '    { "fecha": "YYYY-MM-DD", "concepto": "comercio limpio", "monto": 0.00, "categoria": "categoría válida" }',
+    '  ],',
+    '  "comprasMsi": [',
+    '    { "concepto": "comercio", "cuotaActual": 1, "plazoTotal": 12, "pagoMensual": 0.00, "saldoPendiente": 0.00, "montoOriginal": 0.00 }',
+    '  ]',
+    '}',
+    'Reglas importantes:',
+    '- En comprasContado incluye únicamente cargos/compras de contado del periodo (NO incluyas pagos/abonos recibidos ni cuotas de MSI ya diferidas).',
+    '- Todos los montos deben ser números positivos en MXN (sin símbolo $ ni comas).',
+    '- Si un dato no aparece en el PDF, deja 0 o cadena vacía "".'
+  ].join('\n');
+
+  var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent?key=' + encodeURIComponent(apiKey);
+  var reqBody = {
+    contents: [
+      {
+        parts: [
+          {
+            inline_data: {
+              mime_type: 'application/pdf',
+              data: base64Pdf
+            }
+          },
+          { text: prompt }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  var response = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(reqBody),
+    muteHttpExceptions: true
+  });
+
+  var code = response.getResponseCode();
+  var respText = response.getContentText();
+  if (code < 200 || code >= 300) {
+    return {
+      ok: false,
+      error: 'Gemini API devolvió HTTP ' + code + ': ' + respText.slice(0, 300)
+    };
+  }
+
+  var parsedApi = JSON.parse(respText);
+  var candidateText = '';
+  if (parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts) {
+    candidateText = String(parsedApi.candidates[0].content.parts[0].text || '').trim();
+  }
+  if (!candidateText) {
+    return { ok: false, error: 'Gemini no devolvió contenido analizado para este PDF.' };
+  }
+
+  // Limpiar posibles bloques markdown ```json
+  candidateText = candidateText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  var extracted = JSON.parse(candidateText);
+
+  var tarjetaFinal = tarjetaSugerida || extracted.tarjetaDetectada || '';
+  if (tarjetasActivas.indexOf(tarjetaFinal) === -1 && extracted.tarjetaDetectada && tarjetasActivas.indexOf(extracted.tarjetaDetectada) !== -1) {
+    tarjetaFinal = extracted.tarjetaDetectada;
+  }
+
+  var firmasExistentes = obtenerFirmasTicketsExistentes_(tarjetaFinal);
+  var comprasContado = [];
+  var rawContado = Array.isArray(extracted.comprasContado) ? extracted.comprasContado : [];
+  var coincidentesCount = 0;
+  var faltantesCount = 0;
+  var vistosEnPdf = {};
+  var duplicadosCount = 0;
+
+  for (var i = 0; i < rawContado.length; i++) {
+    var item = rawContado[i] || {};
+    var mVal = Math.round((Number(item.monto) || 0) * 100) / 100;
+    if (mVal <= 0) continue;
+    var fechaItem = String(item.fecha || '').slice(0, 10);
+    var catItem = catInfo.mapa[item.categoria] ? item.categoria : 'Otros';
+    var metaCat = catInfo.mapa[catItem] || { cajita: 'Otros', ambito: 'Personal' };
+    var firmaKey = tarjetaFinal + '|' + fechaItem + '|' + mVal.toFixed(2);
+    var existeEnSheet = !!firmasExistentes[firmaKey];
+    var repetidoEnPdf = !!vistosEnPdf[firmaKey];
+    vistosEnPdf[firmaKey] = true;
+
+    var estadoConciliacion = 'faltante';
+    if (repetidoEnPdf) {
+      estadoConciliacion = 'posible_duplicado';
+      duplicadosCount++;
+    } else if (existeEnSheet) {
+      estadoConciliacion = 'coincide';
+      coincidentesCount++;
+    } else {
+      faltantesCount++;
+    }
+
+    comprasContado.push({
+      fecha: fechaItem,
+      concepto: String(item.concepto || 'Cargo estado de cuenta').trim(),
+      monto: mVal,
+      categoria: catItem,
+      cajita: metaCat.cajita,
+      ambito: metaCat.ambito,
+      posibleDuplicado: existeEnSheet || repetidoEnPdf,
+      estadoConciliacion: estadoConciliacion
+    });
+  }
+
+  return {
+    ok: true,
+    fileId: fileId,
+    fileName: file.getName(),
+    viewUrl: file.getUrl(),
+    modelo: GEMINI_MODEL,
+    tarjeta: tarjetaFinal,
+    periodoCorte: String(extracted.periodoCorte || periodoSugerido || '').slice(0, 7),
+    fechaCorte: String(extracted.fechaCorte || '').trim(),
+    fechaLimitePago: String(extracted.fechaLimitePago || '').trim(),
+    pagoParaNoGenerarIntereses: Math.round((Number(extracted.pagoParaNoGenerarIntereses) || 0) * 100) / 100,
+    pagoMinimo: Math.round((Number(extracted.pagoMinimo) || 0) * 100) / 100,
+    saldoTotal: Math.round((Number(extracted.saldoTotal) || 0) * 100) / 100,
+    saldoMsiDetectado: Math.round((Number(extracted.saldoMsiDetectado) || 0) * 100) / 100,
+    resumenBreve: String(extracted.resumenBreve || '').trim(),
+    conciliacion: {
+      totalPdf: comprasContado.length,
+      coincidentes: coincidentesCount,
+      faltantes: faltantesCount,
+      duplicados: duplicadosCount
+    },
+    comprasContado: comprasContado,
+    comprasMsi: Array.isArray(extracted.comprasMsi) ? extracted.comprasMsi : []
+  };
+}
+
+function analizarTicketImagenConGemini(datos) {
+  var apiKey = getGeminiApiKey_();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: 'GEMINI_API_KEY no está configurada en Propiedades del script de Apps Script.'
+    };
+  }
+
+  var mimeType = String(datos.mimeType || 'image/jpeg').trim();
+  var base64Data = String(datos.base64Data || '').trim();
+  if (!base64Data) return { ok: false, error: 'No se recibió la imagen del ticket.' };
+  var commaIdx = base64Data.indexOf(',');
+  if (commaIdx !== -1) base64Data = base64Data.slice(commaIdx + 1);
+
+  var tarjetasActivas = obtenerTarjetasActivas_();
+  tarjetasActivas.push('Sí Vale (Vales)', 'Efectivo / Débito');
+  var catInfo = obtenerMapaCatalogos_();
+
+  var prompt = [
+    'Eres un asistente financiero en México. Analiza la foto de ticket o captura de notificación bancaria adjunta.',
+    'Tarjetas/métodos válidos: ' + tarjetasActivas.join(', ') + '.',
+    'Categorías válidas: ' + catInfo.lista.join(', ') + ' (si no coincide, usa "Otros").',
+    'Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura:',
+    '{',
+    '  "fecha": "YYYY-MM-DD (o vacío si no se ve)",',
+    '  "concepto": "nombre corto y limpio del comercio",',
+    '  "monto": 0.00,',
+    '  "tarjeta": "tarjeta detectada de la lista o vacío",',
+    '  "tipoPago": "Contado | MSI | Transferencia | Efectivo",',
+    '  "plazo": 1,',
+    '  "categoria": "categoría válida",',
+    '  "notas": "detalle breve opcional"',
+    '}'
+  ].join('\n');
+
+  var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent?key=' + encodeURIComponent(apiKey);
+  var response = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { inline_data: { mime_type: mimeType, data: base64Data } },
+            { text: prompt }
+          ]
+        }
+      ],
+      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+    }),
+    muteHttpExceptions: true
+  });
+
+  var code = response.getResponseCode();
+  var text = response.getContentText();
+  if (code < 200 || code >= 300) {
+    return { ok: false, error: 'Gemini devolvió HTTP ' + code + ': ' + text.slice(0, 260) };
+  }
+
+  var parsedApi = JSON.parse(text);
+  var outText = parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts
+    ? String(parsedApi.candidates[0].content.parts[0].text || '').trim()
+    : '';
+  outText = outText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  var res = JSON.parse(outText);
+  var catFinal = catInfo.mapa[res.categoria] ? res.categoria : 'Otros';
+  var metaCat = catInfo.mapa[catFinal] || { cajita: 'Otros', ambito: 'Personal' };
+
+  return {
+    ok: true,
+    fecha: String(res.fecha || '').slice(0, 10),
+    concepto: String(res.concepto || '').trim(),
+    monto: Math.round((Number(res.monto) || 0) * 100) / 100,
+    tarjeta: tarjetasActivas.indexOf(res.tarjeta) !== -1 ? res.tarjeta : '',
+    tipoPago: res.tipoPago || 'Contado',
+    plazo: Number(res.plazo) || 1,
+    categoria: catFinal,
+    cajita: metaCat.cajita,
+    ambito: metaCat.ambito,
+    notas: String(res.notas || '').trim()
+  };
+}
+
+function aplicarExtraccionEstadoCuenta(datos) {
+  var ss = getSS_();
+  var tarjeta = String(datos.tarjeta || '').trim();
+  var periodoCorte = String(datos.periodoCorte || '').trim();
+  var fileName = String(datos.fileName || 'EstadoCuenta.pdf').trim();
+  if (!tarjeta) return { ok: false, error: 'Falta el nombre de la tarjeta.' };
+
+  var ticketsImportados = 0;
+  var ticketsLista = Array.isArray(datos.ticketsAImportar) ? datos.ticketsAImportar : [];
+  for (var i = 0; i < ticketsLista.length; i++) {
+    var tk = ticketsLista[i];
+    if (!tk || !(Number(tk.monto) > 0)) continue;
+    var resTk = registrarTicket({
+      prefijo: 'TCK-PDF-',
+      ambito: tk.ambito || 'Personal',
+      fecha: tk.fecha,
+      tarjeta: tarjeta,
+      concepto: tk.concepto,
+      categoria: tk.categoria || 'Otros',
+      cajita: tk.cajita || 'Otros',
+      monto: tk.monto,
+      tipoPago: 'Contado',
+      plazo: 1,
+      periodoCorte: periodoCorte || undefined,
+      notas: 'Importado con Gemini desde ' + fileName
+    });
+    if (resTk && resTk.ok) ticketsImportados++;
+  }
+
+  var tarjetaActualizada = false;
+  if (datos.actualizarTarjeta) {
+    var hojaTarjetas = ss.getSheetByName('Tarjetas');
+    if (hojaTarjetas) {
+      var dataT = hojaTarjetas.getDataRange().getValues();
+      for (var r = 1; r < dataT.length; r++) {
+        if (String(dataT[r][0]).trim() === tarjeta) {
+          // Col E (5): Pago_Último_Corte (solo si no tiene fórmula)
+          var cellE = hojaTarjetas.getRange(r + 1, 5);
+          if (!cellE.getFormula() && datos.pagoParaNoGenerarIntereses !== undefined && datos.pagoParaNoGenerarIntereses !== null) {
+            cellE.setValue(Math.round((Number(datos.pagoParaNoGenerarIntereses) || 0) * 100) / 100);
+          }
+          // Col F (6): Saldo_MSI_Pendiente (opcional y solo si no tiene fórmula)
+          if (datos.actualizarMsiTarjeta && datos.saldoMsiDetectado !== undefined && datos.saldoMsiDetectado !== null) {
+            var cellF = hojaTarjetas.getRange(r + 1, 6);
+            if (!cellF.getFormula()) {
+              cellF.setValue(Math.round((Number(datos.saldoMsiDetectado) || 0) * 100) / 100);
+            }
+          }
+          // Col H (8): Notas (Corte ... | Límite pago ...)
+          if (datos.fechaCorte && datos.fechaLimitePago) {
+            var cellH = hojaTarjetas.getRange(r + 1, 8);
+            if (!cellH.getFormula()) {
+              cellH.setValue('Corte ' + datos.fechaCorte + ' | Límite pago ' + datos.fechaLimitePago);
+            }
+          }
+          // Col G (=E+F+I) y Col I (=SUMIFS) NUNCA se tocan: se recalculan solas
+          tarjetaActualizada = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    tarjeta: tarjeta,
+    ticketsImportados: ticketsImportados,
+    tarjetaActualizada: tarjetaActualizada,
+    message: 'Importados ' + ticketsImportados + ' movimiento(s) en Tickets' + (tarjetaActualizada ? ' y actualizado corte en Tarjetas (fórmulas intactas).' : '.')
+  };
+}
+
+// ----------------------------------------------------------------------------
+// RECORDATORIO POR CORREO SIN DUPLICADOS (SOLO ENVÍO, CERO LECTURA DE GMAIL)
+// ----------------------------------------------------------------------------
+
+function enviarRecordatorioCorreo(datos) {
+  var tarjeta = String(datos.tarjeta || '').trim();
+  var monto = Number(datos.monto) || 0;
+  var fechaLimite = String(datos.fechaLimite || '').trim();
+  var periodo = String(datos.periodo || '').trim();
+  var forzar = !!datos.forzar;
+
+  if (!tarjeta) return { ok: false, error: 'Falta el nombre de la tarjeta.' };
+
+  var props = PropertiesService.getScriptProperties();
+  var dedupKey = 'REM_SENT_' + sanitizarNombreArchivo_(tarjeta) + '_' + (fechaLimite || periodo || 'NA');
+  if (!forzar && props.getProperty(dedupKey)) {
+    return {
+      ok: true,
+      duplicated: true,
+      message: 'Ya se había enviado un recordatorio para ' + tarjeta + ' (' + fechaLimite + ').'
+    };
+  }
+
+  var email = Session.getEffectiveUser().getEmail();
+  if (!email) {
+    return { ok: false, error: 'No se pudo determinar el correo del propietario en Apps Script.' };
+  }
+
+  var montoFmt = '$' + monto.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  var subject = '[Control Financiero] Recordatorio de pago: ' + tarjeta + ' (' + montoFmt + ')';
+  var body = [
+    'Hola Irvin,',
+    '',
+    'Este es tu recordatorio de pago generado desde tu PWA Control Financiero:',
+    '',
+    '• Tarjeta: ' + tarjeta,
+    '• Monto al corte: ' + montoFmt + ' MXN',
+    '• Fecha límite de pago: ' + (fechaLimite || 'Revisar estado de cuenta'),
+    '• Periodo de corte: ' + (periodo || 'Actual'),
+    '',
+    'Recuerda registrar el pago en la app una vez realizado para actualizar tu disponible en banco.',
+    '',
+    '— Control Financiero PWA'
+  ].join('\n');
+
+  MailApp.sendEmail(email, subject, body);
+  props.setProperty(dedupKey, new Date().toISOString());
+
+  return {
+    ok: true,
+    duplicated: false,
+    sentTo: email,
+    message: 'Recordatorio enviado a ' + email + '.'
+  };
+}
+
+// ----------------------------------------------------------------------------
+// AUTOMATIZACIONES EXISTENTES DEL MENÚ SHEETS (INTACTAS)
+// ----------------------------------------------------------------------------
+
+function aplicarQuincenaRollover() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('Aplicar Quincena a Rollover', 'Deseas sumar la Aportacion Quincenal al Saldo Inicial en Fondo_y_Rollover?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  var ss = getSS_();
+  var hoja = ss.getSheetByName('Fondo_y_Rollover');
+  if (!hoja) return;
+  var datos = hoja.getDataRange().getValues();
+  var hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  for (var i = 1; i < datos.length; i++) {
+    if (String(datos[i][9] || '').trim() === 'Activo') {
+      var aport = Number(datos[i][5]) || 0;
+      var saldo = Number(datos[i][6]) || 0;
+      hoja.getRange(i + 1, 7).setValue(saldo + aport);
+      hoja.getRange(i + 1, 8).setValue(aport);
+      hoja.getRange(i + 1, 11).setValue(hoy);
+    }
+  }
+  ui.alert('Quincena aplicada correctamente en Fondo_y_Rollover.');
+}
+
+function marcarCorteLiquidado() {
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.prompt('Cerrar Corte de Mes', 'Ingresa el Periodo_Corte a liquidar (ej. 2026-12):', ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  var periodo = res.getResponseText().trim();
+  if (!/^\d{4}-\d{2}$/.test(periodo)) {
+    ui.alert('Formato invalido. Usa YYYY-MM (ejemplo: 2026-12).');
+    return;
+  }
+  var ss = getSS_();
+  var hojaResumen = ss.getSheetByName('Resumen_Cortes');
+  var hojaMSI = ss.getSheetByName('MSI_Cuotas');
+  var actualizados = 0;
+  if (hojaResumen) {
+    var dR = hojaResumen.getDataRange().getValues();
+    for (var i = 1; i < dR.length; i++) {
+      if (String(dR[i][0]).trim() === periodo) {
+        hojaResumen.getRange(i + 1, 6).setValue('Liquidado');
+        actualizados++;
+      }
+    }
+  }
+  if (hojaMSI) {
+    var dM = hojaMSI.getDataRange().getValues();
+    for (var j = 1; j < dM.length; j++) {
+      if (String(dM[j][5]).trim() === periodo) {
+        hojaMSI.getRange(j + 1, 7).setValue('Pagado');
+      }
+    }
+  }
+  ui.alert('Corte ' + periodo + ' marcado como Liquidado (' + actualizados + ' registros).');
+}

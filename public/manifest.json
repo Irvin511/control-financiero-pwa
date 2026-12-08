@@ -1,0 +1,21 @@
+{
+  "name": "Control Financiero — Irvin Cano",
+  "short_name": "Finanzas IC",
+  "description": "Control financiero personal, 13 tarjetas de crédito, plan salida MSI, SnackPaws y estados de cuenta PDF en vivo con Google Sheets, Drive y Gemini AI.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b1220",
+  "theme_color": "#0f766e",
+  "lang": "es-MX",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

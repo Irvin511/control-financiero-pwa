@@ -1,0 +1,1040 @@
+import { useMemo, useState } from 'react';
+import {
+  Award,
+  Calculator,
+  CheckCircle2,
+  CreditCard,
+  KeyRound,
+  Link2,
+  Loader2,
+  Moon,
+  PawPrint,
+  PlayCircle,
+  Receipt,
+  RefreshCw,
+  Scale,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+  Target,
+  Trash2,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { AppConfig, DashboardData, MoreSubTab } from '../types/finance';
+import {
+  calcularApalancamiento,
+  fmtDiaCorto,
+  fmtHoraSync,
+  fmtMXN,
+  getEnCurso,
+  hoyLocalISO,
+  NOMINA_PROMEDIO_MENSUAL,
+} from '../utils/format';
+import { testConnection } from '../services/api';
+import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
+
+interface MoreViewsProps {
+  data: DashboardData;
+  activeSubTab: MoreSubTab;
+  onSelectSubTab: (tab: MoreSubTab) => void;
+  config: AppConfig;
+  lastSyncedAt: string | null;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+  onSaveConfig: (cfg: AppConfig) => void;
+  onManualSync: () => Promise<void>;
+  onClearCache: () => void;
+}
+
+const SUB_TABS: Array<{ id: MoreSubTab; label: string; icon: typeof Target }> = [
+  { id: 'deudas', label: 'Deudas', icon: Target },
+  { id: 'contado', label: 'Contado', icon: Receipt },
+  { id: 'balance', label: 'Balance', icon: Scale },
+  { id: 'snackpaws', label: 'SnackPaws', icon: PawPrint },
+  { id: 'tarjetas', label: 'Tarjetas', icon: CreditCard },
+  { id: 'ajustes', label: 'Ajustes', icon: Settings },
+];
+
+export function MoreViews({
+  data,
+  activeSubTab,
+  onSelectSubTab,
+  config,
+  lastSyncedAt,
+  darkMode,
+  onToggleDarkMode,
+  onSaveConfig,
+  onManualSync,
+  onClearCache,
+}: MoreViewsProps) {
+  const [contadoQuery, setContadoQuery] = useState('');
+
+  // Simulador What-If Bola de Nieve MSI
+  const [simPaidIds, setSimPaidIds] = useState<Record<number, boolean>>({});
+  // Calculadora "Antes de Comprar"
+  const [buySimAmount, setBuySimAmount] = useState<string>('850');
+  // Precio promedio por bolsa SnackPaws para punto de equilibrio
+  const [snackUnitPrice, setSnackUnitPrice] = useState<number>(120);
+
+  // Ajustes state
+  const [apiUrl, setApiUrl] = useState(config.apiUrl);
+  const [apiToken, setApiToken] = useState(config.apiToken);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
+
+  const totalDeuda = useMemo(
+    () => (data.tarjetas || []).reduce((s, t) => s + (Number(t.total) || 0), 0),
+    [data.tarjetas]
+  );
+  const totalMSI = useMemo(
+    () => (data.tarjetas || []).reduce((s, t) => s + (Number(t.msi) || 0), 0),
+    [data.tarjetas]
+  );
+
+  // --- SALIDA DEUDAS: Cruce Patrimonio vs Deuda MSI (12 meses) ---
+  const cruceSeries = useMemo(() => {
+    let remMsi = totalMSI;
+    let pat = Number(data.kpis?.futuroProteccion) || 38111.69;
+    const pprAporte = 3028.65;
+    return (data.msiMensual || []).slice(0, 12).map((m, idx) => {
+      remMsi = Math.max(0, remMsi - (Number(m.monto) || 0));
+      if (idx < 9) pat += pprAporte;
+      return {
+        mes: m.mes,
+        msi: Math.round(remMsi),
+        patrimonio: Math.round(pat),
+      };
+    });
+  }, [data.msiMensual, data.kpis?.futuroProteccion, totalMSI]);
+
+  const bolaStats = useMemo(() => {
+    const list = data.bolaDeNieve || [];
+    const selectedItems = list.filter((_, idx) => Boolean(simPaidIds[idx]));
+    const simCostoHoy = selectedItems.reduce((s, x) => s + (Number(x.saldo) || 0), 0);
+    const simFlujoLiberado = selectedItems.reduce((s, x) => s + (Number(x.pagoMensual) || 0), 0);
+    const cuotasMesBase = Number(data.kpis?.cuotasDic) || 0;
+    const cuotasMesSim = Math.max(0, cuotasMesBase - simFlujoLiberado);
+    const mesEquilibrioSim =
+      (data.msiMensual || []).find((m) => Math.max(0, m.monto - simFlujoLiberado) <= NOMINA_PROMEDIO_MENSUAL)
+        ?.periodo || '2027-03';
+
+    return {
+      list,
+      saldoTotal: list.reduce((s, x) => s + (Number(x.saldo) || 0), 0),
+      pagoMesTotal: list.reduce((s, x) => s + (Number(x.pagoMensual) || 0), 0),
+      origTotal: list.reduce((s, x) => s + (Number(x.montoOriginal) || Number(x.saldo) || 0), 0),
+      simCount: selectedItems.length,
+      simCostoHoy,
+      simFlujoLiberado,
+      cuotasMesSim,
+      mesEquilibrioSim,
+    };
+  }, [data.bolaDeNieve, data.kpis?.cuotasDic, data.msiMensual, simPaidIds]);
+
+  // --- TARJETAS: Utilización por tarjeta vs Línea Buró 30% ---
+  const buroSeries = useMemo(() => {
+    return (data.tarjetas || [])
+      .map((t) => {
+        const uso = t.limite > 0 ? Math.round(((t.total / t.limite) * 100) * 10) / 10 : 0;
+        const shortName = t.nombre.replace(/\s*\(\d{4}\)/, '');
+        return {
+          nombre: shortName,
+          fullName: t.nombre,
+          uso,
+          limite: t.limite,
+          total: t.total,
+        };
+      })
+      .sort((a, b) => b.uso - a.uso);
+  }, [data.tarjetas]);
+
+  // --- CONTADO ---
+  const contadoStats = useMemo(() => {
+    const all = data.movimientosContado || [];
+    const q = contadoQuery.trim().toLowerCase();
+    const filtered = q
+      ? all.filter((m) => `${m.concepto} ${m.tarjeta} ${m.categoria} ${m.ambito}`.toLowerCase().includes(q))
+      : all;
+    const total = all.reduce((s, m) => s + (Number(m.monto) || 0), 0);
+    const personal = all.filter((m) => m.ambito !== 'Negocio - SnackPaws').reduce((s, m) => s + (Number(m.monto) || 0), 0);
+    const snack = all.filter((m) => m.ambito === 'Negocio - SnackPaws').reduce((s, m) => s + (Number(m.monto) || 0), 0);
+    return { all, filtered, total, personal, snack };
+  }, [data.movimientosContado, contadoQuery]);
+
+  // --- TARJETAS: Semáforo de Apalancamiento ---
+  const apalancamiento = useMemo(() => calcularApalancamiento(data.tarjetas || []), [data.tarjetas]);
+  const maxDiasApal = Math.max(...apalancamiento.map((a) => a.dias), 50);
+
+  // --- BALANCE ---
+  const balanceInfo = useMemo(() => {
+    const k = data.kpis || ({} as DashboardData['kpis']);
+    const activos = (k.futuroProteccion || 0) + Math.max(0, k.disponibleBanco || 0) + (k.saldoSiVale || 0);
+    const neto = activos - totalDeuda;
+    return { activos, neto };
+  }, [data.kpis, totalDeuda]);
+
+  // --- SNACKPAWS ---
+  const sp = data.snackPaws || { ventas: 0, gastos: 0, presupuesto: 2000, categorias: [] };
+  const spUtilidad = sp.ventas - sp.gastos;
+  const spDisponible = Math.max(0, sp.presupuesto - sp.gastos);
+
+  const handleTestSettings = async () => {
+    setTestResult(null);
+    const u = apiUrl.trim();
+    const t = apiToken.trim();
+    if (!u || !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/i.test(u)) {
+      setTestResult({ type: 'err', text: 'La URL debe ser un despliegue válido de Google Apps Script terminado en /exec.' });
+      return;
+    }
+    if (!t || t === '[INSERTAR_TOKEN_SECRETO]') {
+      setTestResult({ type: 'err', text: 'Ingresa tu API_TOKEN secreto real.' });
+      return;
+    }
+    setTesting(true);
+    try {
+      const res = await testConnection(u, t);
+      onSaveConfig({ apiUrl: u, apiToken: t, demoMode: false });
+      setTestResult({
+        type: 'ok',
+        text: `Conectado a Sheets ("${res.spreadsheetName}"), Drive ("${res.statementsFolderName}") y Gemini AI (${
+          res.geminiConfigured ? `activo · ${res.geminiModel || 'gemini-2.5-flash'}` : 'falta GEMINI_API_KEY en Propiedades del script'
+        }).`,
+      });
+    } catch (err) {
+      setTestResult({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error al probar conexión.',
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Selector horizontal de submódulos */}
+      <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+        {SUB_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = activeSubTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onSelectSubTab(t.id)}
+              className={`inline-flex items-center gap-1.5 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                active
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-teal-500'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ============================================================
+          1. SALIDA DEUDAS
+          ============================================================ */}
+      {activeSubTab === 'deudas' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <KpiCard
+              label="Compras MSI Activas"
+              value={String(data.kpis?.comprasMSIActivas || bolaStats.list.length)}
+              sub={`${data.kpis?.cuotasMSIPendientes || 0} cuotas pendientes`}
+              accent="coral"
+            />
+            <KpiCard
+              label="Alivio a Jun 2027"
+              value={fmtMXN(data.kpis?.alivioJun27)}
+              sub="Flujo mensual liberado"
+              accent="emerald"
+            />
+            <KpiCard
+              label="Saldo Total MSI"
+              value={fmtMXN(bolaStats.saldoTotal || totalMSI)}
+              sub="Ordenado Bola de Nieve"
+              accent="teal"
+            />
+          </div>
+
+          <SectionCard
+            title="Cruce Patrimonio (PPR + Finsus) vs. Saldo MSI (12 meses)"
+            subtitle="Evolución mensual mientras se liquidan tus mensualidades y crece tu reserva de Futuro y Protección"
+          >
+            <div className="flex flex-wrap gap-4 text-xs text-slate-500 dark:text-slate-400 mb-3">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-orange-500" />
+                Saldo MSI Restante
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                Patrimonio Acumulado (PPR + Finsus)
+              </span>
+            </div>
+            <div className="h-60 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={cruceSeries} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.22)" vertical={false} />
+                  <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={44}
+                  />
+                  <Tooltip
+                    formatter={(val, name) => [
+                      fmtMXN(Number(val)),
+                      name === 'msi' ? 'Saldo MSI Restante' : 'Patrimonio (PPR + Finsus)',
+                    ]}
+                    contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,0.3)', fontSize: 12 }}
+                  />
+                  <Line type="monotone" dataKey="msi" stroke="#f97316" strokeWidth={2.5} dot={{ r: 3.5 }} />
+                  <Line type="monotone" dataKey="patrimonio" stroke="#10b981" strokeWidth={2.5} dot={{ r: 3.5 }} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="Plan Bola de Nieve MSI + Simulador «¿Y si adelanto pagos?»"
+            subtitle="Marca 1 o más compras cortas para simular cuánto flujo mensual liberas sin modificar tus datos"
+            right={
+              bolaStats.simCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setSimPaidIds({})}
+                  className="text-xs font-bold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                >
+                  Limpiar simulación ({bolaStats.simCount})
+                </button>
+              ) : (
+                <Badge variant="teal">
+                  <Sparkles className="h-3 w-3" /> What-If Activo
+                </Badge>
+              )
+            }
+          >
+            {bolaStats.simCount > 0 && (
+              <div className="mb-4 rounded-2xl border border-teal-300 dark:border-teal-800 bg-gradient-to-r from-teal-50 to-emerald-50 dark:from-teal-950/50 dark:to-emerald-950/40 p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <div className="text-[10.5px] font-bold uppercase text-slate-500">Costo liquidar hoy</div>
+                  <div className="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                    {fmtMXN(bolaStats.simCostoHoy)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Flujo liberado/mes</div>
+                  <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
+                    +{fmtMXN(bolaStats.simFlujoLiberado)}/mes
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] font-bold uppercase text-slate-500">Nueva cuota mensual</div>
+                  <div className="text-sm font-extrabold text-teal-700 dark:text-teal-300 tabular-nums mt-0.5">
+                    {fmtMXN(bolaStats.cuotasMesSim)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] font-bold uppercase text-slate-500">Equilibrio vs Nómina</div>
+                  <div className="text-sm font-extrabold text-sky-700 dark:text-sky-300 tabular-nums mt-0.5">
+                    {bolaStats.mesEquilibrioSim}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto -mx-2 px-2">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <th className="py-2 pr-2 font-bold">Sim</th>
+                    <th className="py-2 px-2 font-bold">Concepto</th>
+                    <th className="py-2 px-2 font-bold">Tarjeta</th>
+                    <th className="py-2 px-2 text-right font-bold">Restantes</th>
+                    <th className="py-2 px-2 text-right font-bold">Pago/Mes</th>
+                    <th className="py-2 px-2 text-right font-bold">Saldo Pend.</th>
+                    <th className="py-2 px-2 text-right font-bold">Monto Orig.</th>
+                    <th className="py-2 pl-2 text-right font-bold">Termina</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {bolaStats.list.map((b, i) => {
+                    const checked = Boolean(simPaidIds[i]);
+                    return (
+                      <tr key={`${b.concepto}-${i}`} className={checked ? 'bg-emerald-50/60 dark:bg-emerald-950/25' : ''}>
+                        <td className="py-2 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => setSimPaidIds((prev) => ({ ...prev, [i]: e.target.checked }))}
+                            aria-label={`Simular liquidar ${b.concepto}`}
+                            className="h-4 w-4 accent-teal-600 cursor-pointer"
+                          />
+                        </td>
+                        <td className={`py-2 px-2 font-semibold ${checked ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'}`}>
+                          {b.concepto}
+                        </td>
+                        <td className="py-2 px-2 text-slate-600 dark:text-slate-300 whitespace-nowrap">{b.tarjeta}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">
+                          <Badge variant={b.cuotas <= 2 ? 'ok' : b.cuotas <= 5 ? 'info' : 'slate'}>
+                            {b.plazoTotal ? `${b.cuotas} de ${b.plazoTotal}` : `${b.cuotas}`}
+                          </Badge>
+                        </td>
+                        <td className="py-2 px-2 text-right tabular-nums text-slate-700 dark:text-slate-200">
+                          {fmtMXN(b.pagoMensual)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-bold tabular-nums text-slate-900 dark:text-white">
+                          {fmtMXN(b.saldo)}
+                        </td>
+                        <td className="py-2 px-2 text-right tabular-nums text-slate-500">
+                          {fmtMXN(b.montoOriginal || b.saldo)}
+                        </td>
+                        <td className="py-2 pl-2 text-right tabular-nums font-medium text-teal-700 dark:text-teal-300">
+                          {b.fin}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="bg-slate-50 dark:bg-slate-800/60 font-extrabold">
+                    <td colSpan={4} className="py-2.5 pr-2 text-slate-900 dark:text-white">
+                      TOTAL MSI ({bolaStats.list.length} compras)
+                    </td>
+                    <td className="py-2.5 px-2 text-right tabular-nums">{fmtMXN(bolaStats.pagoMesTotal)}/m</td>
+                    <td className="py-2.5 px-2 text-right tabular-nums text-orange-600 dark:text-orange-400">
+                      {fmtMXN(bolaStats.saldoTotal)}
+                    </td>
+                    <td className="py-2.5 px-2 text-right tabular-nums">{fmtMXN(bolaStats.origTotal)}</td>
+                    <td />
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
+          2. CONTADO
+          ============================================================ */}
+      {activeSubTab === 'contado' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <KpiCard label="Total Contado / Directo" value={fmtMXN(contadoStats.total)} sub={`${contadoStats.all.length} movimientos`} accent="sky" />
+            <KpiCard label="Contado Personal" value={fmtMXN(contadoStats.personal)} sub="Tarjetas, débito y efectivo" accent="teal" />
+            <KpiCard label="Contado SnackPaws" value={fmtMXN(contadoStats.snack)} sub="Operación del negocio" accent="amber" />
+          </div>
+
+          <SectionCard
+            title="Historial de Compras de Contado / Directas"
+            subtitle={`Mostrando ${contadoStats.filtered.length} de ${contadoStats.all.length} movimientos`}
+            right={
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={contadoQuery}
+                  onChange={(e) => setContadoQuery(e.target.value)}
+                  placeholder="Buscar comercio, tarjeta..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+            }
+          >
+            <div className="overflow-x-auto -mx-2 px-2">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-[11px] uppercase tracking-wider text-slate-500">
+                    <th className="py-2 pr-2 font-bold">Fecha</th>
+                    <th className="py-2 px-2 font-bold">Concepto</th>
+                    <th className="py-2 px-2 font-bold">Categoría</th>
+                    <th className="py-2 px-2 font-bold">Tarjeta</th>
+                    <th className="py-2 px-2 font-bold">Ámbito</th>
+                    <th className="py-2 pl-2 text-right font-bold">Monto</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {contadoStats.filtered.map((m) => (
+                    <tr key={m.id}>
+                      <td className="py-2 pr-2 tabular-nums text-slate-500 whitespace-nowrap">{m.fecha}</td>
+                      <td className="py-2 px-2 font-bold text-slate-900 dark:text-white">{m.concepto}</td>
+                      <td className="py-2 px-2 text-slate-600 dark:text-slate-300">{m.categoria}</td>
+                      <td className="py-2 px-2 text-slate-600 dark:text-slate-300 whitespace-nowrap">{m.tarjeta}</td>
+                      <td className="py-2 px-2">
+                        <Badge variant={m.ambito === 'Negocio - SnackPaws' ? 'warn' : 'ok'}>{m.ambito}</Badge>
+                      </td>
+                      <td className="py-2 pl-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {fmtMXN(m.monto)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
+          3. BALANCE PATRIMONIAL
+          ============================================================ */}
+      {activeSubTab === 'balance' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <KpiCard label="Disponible Banco" value={fmtMXN(data.kpis?.disponibleBanco)} sub="Liquidez libre actual" accent="emerald" />
+            <KpiCard label="Saldo Sí Vale" value={fmtMXN(data.kpis?.saldoSiVale)} sub="Exclusivo comida" accent="amber" />
+            <KpiCard label="Futuro y Protección" value={fmtMXN(data.kpis?.futuroProteccion)} sub="PPR + Finsus + Emergencia" accent="teal" />
+            <KpiCard
+              label="Balance Neto"
+              value={fmtMXN(balanceInfo.neto)}
+              sub="Activos − Deuda Total"
+              accent={balanceInfo.neto >= 0 ? 'emerald' : 'coral'}
+            />
+          </div>
+
+          <SectionCard
+            title="Balance General Patrimonial"
+            subtitle="Activos líquidos, ahorro protegido (PPR + Finsus), vales y pasivos consolidados"
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {[
+                { label: 'Saldo Sí Vale (Vales)', detail: 'Apartado exclusivo de despensa / comida', val: data.kpis?.saldoSiVale || 0, cls: 'text-emerald-700 dark:text-emerald-300' },
+                { label: 'Reserva PPR (GNP Proyecta)', detail: 'Cuotas acumuladas de póliza anual', val: data.kpis?.pprPagado || 0, cls: 'text-emerald-700 dark:text-emerald-300' },
+                { label: 'Inversión Finsus (SOFIPO)', detail: 'Capital invertido acumulado', val: data.kpis?.finsusTotal || 0, cls: 'text-emerald-700 dark:text-emerald-300' },
+                { label: 'Ingresos en Banco del Mes', detail: 'Nómina + Otros Ingresos del periodo', val: data.kpis?.ingresoNeto || 0, cls: 'text-sky-700 dark:text-sky-300' },
+                { label: 'Pagos a Tarjetas Realizados', detail: 'Registrados en Pagos_TDC', val: -(data.kpis?.pagosTDCTotal || 0), cls: 'text-slate-600 dark:text-slate-300' },
+                { label: 'Gastos Directos Efectivo / Débito', detail: 'Tickets pagados directo de banco', val: -(data.kpis?.gastosBancoDirecto || 0), cls: 'text-slate-600 dark:text-slate-300' },
+                { label: 'Disponible Real en Banco', detail: 'Liquidez libre actual', val: data.kpis?.disponibleBanco || 0, cls: 'text-teal-700 dark:text-teal-300 font-extrabold' },
+                { label: 'Pago Último Corte Pendiente', detail: 'Suma exigible actual de tarjetas', val: data.kpis?.pagoUltimoCorte || 0, cls: 'text-amber-700 dark:text-amber-300' },
+                { label: 'Deuda Total Consolidada TDC', detail: `MSI (${fmtMXN(totalMSI)}) + Corte + En curso`, val: totalDeuda, cls: 'text-orange-600 dark:text-orange-400' },
+                { label: 'Balance Patrimonial Neto', detail: `Activos (${fmtMXN(balanceInfo.activos)}) − Deuda Total`, val: balanceInfo.neto, cls: balanceInfo.neto >= 0 ? 'text-emerald-600 dark:text-emerald-400 font-extrabold' : 'text-red-600 dark:text-red-400 font-extrabold' },
+              ].map((row) => (
+                <div key={row.label} className="py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-slate-900 dark:text-white">{row.label}</div>
+                    <div className="text-[11px] text-slate-500">{row.detail}</div>
+                  </div>
+                  <span className={`tabular-nums font-bold ${row.cls}`}>{fmtMXN(row.val)}</span>
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
+          4. SNACKPAWS (PANEL INDEPENDIENTE TOPE $2,000/MES)
+          ============================================================ */}
+      {activeSubTab === 'snackpaws' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <KpiCard label="Ventas SnackPaws" value={fmtMXN(sp.ventas)} sub="Ingresos acumulados" accent="emerald" />
+            <KpiCard label="Gastos SnackPaws" value={fmtMXN(sp.gastos)} sub="Insumos, empaques y envíos" accent="amber" />
+            <KpiCard
+              label="Utilidad Neta"
+              value={fmtMXN(spUtilidad)}
+              sub={spUtilidad < 0 ? 'En fase de inversión' : 'Rentable'}
+              accent={spUtilidad < 0 ? 'red' : 'emerald'}
+            />
+            <KpiCard
+              label="Disponible del Tope"
+              value={fmtMXN(spDisponible)}
+              sub={`Tope: ${fmtMXN(sp.presupuesto)}/mes`}
+              accent="teal"
+            />
+          </div>
+
+          <SectionCard
+            title="Presupuesto vs. Gasto por Categoría — SnackPaws"
+            subtitle={`Control independiente del negocio (tope mensual ${fmtMXN(sp.presupuesto)})`}
+          >
+            <div className="space-y-3.5">
+              {sp.categorias.map((c) => {
+                const pct = c.presupuesto > 0 ? Math.min(100, (c.gastado / c.presupuesto) * 100) : c.gastado > 0 ? 100 : 0;
+                const over = c.presupuesto > 0 && c.gastado > c.presupuesto;
+                return (
+                  <div key={c.nombre}>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">{c.nombre}</span>
+                      <span className="tabular-nums text-slate-600 dark:text-slate-300">
+                        <strong className={over ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-white'}>
+                          {fmtMXN(c.gastado)}
+                        </strong>{' '}
+                        / {fmtMXN(c.presupuesto)}
+                      </span>
+                    </div>
+                    <ProgressBar
+                      pct={pct}
+                      colorClass={over ? 'bg-red-500' : pct >= 75 ? 'bg-amber-500' : 'bg-teal-600'}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </SectionCard>
+
+          {/* Punto de Equilibrio Lote Piloto 01 */}
+          <SectionCard
+            title="Punto de Equilibrio — Lote Piloto 01"
+            subtitle="Calcula cuántas bolsas necesitas vender para recuperar tu inversión acumulada"
+            right={
+              <div className="flex items-center gap-2 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs">
+                <label htmlFor="sp-price" className="font-semibold text-slate-600 dark:text-slate-300">
+                  Precio/bolsa:
+                </label>
+                <input
+                  id="sp-price"
+                  type="number"
+                  min={20}
+                  max={1000}
+                  step={5}
+                  value={snackUnitPrice}
+                  onChange={(e) => setSnackUnitPrice(Math.max(10, Number(e.target.value) || 120))}
+                  className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-0.5 font-extrabold text-teal-700 dark:text-teal-300 tabular-nums"
+                />
+              </div>
+            }
+          >
+            {(() => {
+              const faltanteRecup = Math.max(0, sp.gastos - sp.ventas);
+              const bolsasFaltantes = snackUnitPrice > 0 ? Math.ceil(faltanteRecup / snackUnitPrice) : 0;
+              const pctRecup = sp.gastos > 0 ? Math.min(100, (sp.ventas / sp.gastos) * 100) : 100;
+              return (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2.5 text-center">
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                      <div className="text-[10.5px] font-bold uppercase text-slate-500">Por recuperar</div>
+                      <div className="text-base font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                        {fmtMXN(faltanteRecup)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-teal-50/70 dark:bg-teal-950/40 p-3">
+                      <div className="text-[10.5px] font-bold uppercase text-teal-700 dark:text-teal-300">Bolsas para empate</div>
+                      <div className="text-base font-extrabold text-teal-700 dark:text-teal-300 tabular-nums mt-0.5">
+                        {bolsasFaltantes} bolsas
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 p-3">
+                      <div className="text-[10.5px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Avance</div>
+                      <div className="text-base font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
+                        {pctRecup.toFixed(0)}%
+                      </div>
+                    </div>
+                  </div>
+                  <ProgressBar pct={pctRecup} heightClass="h-3" colorClass="bg-emerald-500" />
+                </div>
+              );
+            })()}
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
+          5. TARJETAS + SEMÁFORO + UTILIZACIÓN BURÓ 30% + CALCULADORA
+          ============================================================ */}
+      {activeSubTab === 'tarjetas' && (
+        <div className="space-y-4">
+          {apalancamiento[0] && (
+            <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-gradient-to-br from-emerald-50 to-sky-50 dark:from-teal-950/60 dark:to-sky-950/50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-600 text-white shadow-xs">
+                  <Award className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                    Mejor tarjeta para comprar hoy ({fmtDiaCorto(hoyLocalISO())})
+                  </div>
+                  <div className="mt-0.5 text-lg font-extrabold text-slate-900 dark:text-white">
+                    {apalancamiento[0].nombre} · ~{apalancamiento[0].dias} días de plazo
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    Pago estimado: <strong>{apalancamiento[0].dueTxt}</strong> · Crédito disponible:{' '}
+                    <strong className="tabular-nums">{fmtMXN(apalancamiento[0].disp)}</strong>
+                  </div>
+                </div>
+              </div>
+              <Badge variant="ok" className="self-start sm:self-center text-xs px-3 py-1">
+                Máximo apalancamiento
+              </Badge>
+            </div>
+          )}
+
+          {/* Calculadora "Antes de Comprar" (Semáforo de Impacto) */}
+          <SectionCard
+            title="Calculadora «Antes de Comprar» (Semáforo de Impacto)"
+            subtitle="Prueba un gasto antes de pasar la tarjeta para ver su efecto en tu liquidez y mejor tarjeta hoy"
+            right={<Calculator className="h-4 w-4 text-teal-600" />}
+          >
+            {(() => {
+              const simVal = Math.max(0, parseFloat(buySimAmount) || 0);
+              const dispHoy = Number(data.kpis?.disponibleBanco) || 0;
+              const pagoCorteTot = (data.tarjetas || []).reduce((s, t) => s + (Number(t.pagoCorte) || 0), 0);
+              const libreAntes = dispHoy + NOMINA_PROMEDIO_MENSUAL - pagoCorteTot;
+              const libreDespues = libreAntes - simVal;
+              const best = apalancamiento[0];
+              const sem =
+                libreDespues >= 10000
+                  ? { variant: 'ok' as const, label: 'Verde · Compra holgada' }
+                  : libreDespues >= 3000
+                  ? { variant: 'warn' as const, label: 'Ámbar · Modera gastos esta semana' }
+                  : { variant: 'bad' as const, label: 'Rojo · Compromete tu colchón del mes' };
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                  <div>
+                    <label htmlFor="buy-sim-input" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      ¿Cuánto cuesta lo que vas a comprar? ($ MXN)
+                    </label>
+                    <input
+                      id="buy-sim-input"
+                      type="number"
+                      min={0}
+                      step={50}
+                      value={buySimAmount}
+                      onChange={(e) => setBuySimAmount(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-extrabold tabular-nums text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 text-xs">
+                    <div className="text-slate-500">Tu libre del mes quedaría en:</div>
+                    <div className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {fmtMXN(libreDespues)}{' '}
+                      <span className="text-[11px] font-medium text-slate-500">(hoy: {fmtMXN(libreAntes)})</span>
+                    </div>
+                    {best && (
+                      <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300 font-semibold">
+                        Conviene: {best.nombre} (~{best.dias}d plazo)
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex sm:justify-end">
+                    <Badge variant={sem.variant} className="text-xs px-3 py-1.5">
+                      {sem.label}
+                    </Badge>
+                  </div>
+                </div>
+              );
+            })()}
+          </SectionCard>
+
+          {/* Gráfica de Utilización por Tarjeta vs. Meta Buró 30% */}
+          <SectionCard
+            title="Utilización por Tarjeta vs. Meta de Buró de Crédito (30%)"
+            subtitle="La línea roja marca el 30% recomendado por tarjeta para optimizar tu score crediticio"
+            right={
+              <Badge variant={buroSeries.some((b) => b.uso >= 30) ? 'warn' : 'ok'}>
+                {buroSeries.filter((b) => b.uso >= 30).length} sobre 30%
+              </Badge>
+            }
+          >
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={buroSeries} layout="vertical" margin={{ top: 4, right: 24, left: 4, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.2)" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    domain={[0, (dataMax: number) => Math.max(40, Math.ceil(dataMax / 10) * 10)]}
+                    tickFormatter={(v) => `${v}%`}
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="nombre"
+                    width={110}
+                    tick={{ fontSize: 10.5, fill: '#64748b' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    formatter={(val) => [`${val}%`, 'Utilización']}
+                    contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,0.3)', fontSize: 12 }}
+                  />
+                  <ReferenceLine
+                    x={30}
+                    stroke="#dc2626"
+                    strokeWidth={2}
+                    strokeDasharray="4 4"
+                    label={{ value: 'Meta 30%', position: 'top', fill: '#dc2626', fontSize: 10.5, fontWeight: 700 }}
+                  />
+                  <Bar dataKey="uso" radius={[0, 6, 6, 0]} maxBarSize={16}>
+                    {buroSeries.map((entry) => (
+                      <Cell
+                        key={entry.fullName}
+                        fill={entry.uso >= 50 ? '#dc2626' : entry.uso >= 30 ? '#f59e0b' : '#10b981'}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="Semáforo: ¿Qué tarjeta conviene usar hoy?"
+            subtitle="Ordenado por días reales de financiamiento desde hoy hasta su próxima fecha límite"
+          >
+            <div className="space-y-3">
+              {apalancamiento.map((a) => (
+                <div key={a.nombre}>
+                  <div className="flex items-baseline justify-between gap-2 text-xs mb-1">
+                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                      {a.nombre}{' '}
+                      <span className="font-normal text-slate-500">
+                        (corte día {a.corte} · pago est. {a.dueTxt})
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-extrabold tabular-nums text-slate-900 dark:text-white">
+                      ~{a.dias} días
+                    </span>
+                  </div>
+                  <ProgressBar
+                    pct={(a.dias / maxDiasApal) * 100}
+                    heightClass="h-2"
+                    colorClass={a.dias >= 42 ? 'bg-emerald-500' : a.dias >= 30 ? 'bg-sky-500' : 'bg-amber-500'}
+                  />
+                </div>
+              ))}
+            </div>
+          </SectionCard>
+
+          <SectionCard title={`Estado de tus ${data.tarjetas.length} Tarjetas`}>
+            <div className="overflow-x-auto -mx-2 px-2">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-[11px] uppercase tracking-wider text-slate-500">
+                    <th className="py-2 pr-2 font-bold">Tarjeta</th>
+                    <th className="py-2 px-2 text-right font-bold">Corte</th>
+                    <th className="py-2 px-2 text-right font-bold">Límite</th>
+                    <th className="py-2 px-2 text-right font-bold">Corte Cerr.</th>
+                    <th className="py-2 px-2 text-right font-bold">En Curso</th>
+                    <th className="py-2 px-2 text-right font-bold">MSI</th>
+                    <th className="py-2 px-2 text-right font-bold">Total</th>
+                    <th className="py-2 pl-2 text-right font-bold">% Uso</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {data.tarjetas.map((t) => {
+                    const uso = t.limite > 0 ? (t.total / t.limite) * 100 : 0;
+                    const enCurso = getEnCurso(t);
+                    return (
+                      <tr key={t.nombre}>
+                        <td className="py-2 pr-2 font-bold text-slate-900 dark:text-white whitespace-nowrap">{t.nombre}</td>
+                        <td className="py-2 px-2 text-right tabular-nums text-slate-500">Día {t.corte}</td>
+                        <td className="py-2 px-2 text-right tabular-nums text-slate-600 dark:text-slate-300">{fmtMXN(t.limite)}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{fmtMXN(t.pagoCorte)}</td>
+                        <td className="py-2 px-2 text-right tabular-nums text-sky-700 dark:text-sky-300">{fmtMXN(enCurso)}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{fmtMXN(t.msi)}</td>
+                        <td className="py-2 px-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-white">
+                          {fmtMXN(t.total)}
+                        </td>
+                        <td className="py-2 pl-2 text-right tabular-nums">
+                          <Badge variant={uso >= 50 ? 'bad' : uso >= 30 ? 'warn' : 'ok'}>
+                            {t.limite > 0 ? `${uso.toFixed(1)}%` : 'S/L'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
+          6. AJUSTES (API_URL, API_TOKEN, TEMA, CACHÉ, DEMO)
+          ============================================================ */}
+      {activeSubTab === 'ajustes' && (
+        <div className="max-w-2xl mx-auto space-y-4">
+          <SectionCard
+            title="Conexión con Google Apps Script (Codigo_API.gs)"
+            subtitle="Configura tu despliegue /exec y token secreto para sincronizar en vivo con Google Sheets y Drive"
+            right={
+              <Badge variant={config.demoMode ? 'warn' : 'ok'}>
+                {config.demoMode ? 'Modo Demo' : 'Modo En Vivo'}
+              </Badge>
+            }
+          >
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  API_URL (URL /exec de Apps Script)
+                </label>
+                <div className="relative">
+                  <Link2 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    type="url"
+                    value={apiUrl}
+                    onChange={(e) => setApiUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  API_TOKEN (Token secreto compartido)
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    type="password"
+                    value={apiToken}
+                    onChange={(e) => setApiToken(e.target.value)}
+                    placeholder="Tu API_TOKEN configurado en Codigo_API.gs"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {testResult && (
+                <div
+                  className={`flex items-start gap-2 rounded-xl p-3 text-xs font-semibold ${
+                    testResult.type === 'ok'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-900'
+                      : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
+                  }`}
+                >
+                  {testResult.type === 'ok' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  )}
+                  <span>{testResult.text}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={testing}
+                  onClick={() => void handleTestSettings()}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-teal-700 to-sky-600 hover:from-teal-600 hover:to-sky-500 disabled:opacity-60 py-2.5 px-4 text-xs font-extrabold text-white transition cursor-pointer"
+                >
+                  {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                  Probar y guardar conexión
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveConfig({ apiUrl: apiUrl.trim(), apiToken: apiToken.trim(), demoMode: true });
+                    setTestResult({ type: 'ok', text: 'Modo Demo activado con datos de ejemplo locales.' });
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 py-2.5 px-4 text-xs font-bold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                >
+                  <PlayCircle className="h-4 w-4 text-amber-500" />
+                  Usar Modo Demo
+                </button>
+              </div>
+            </div>
+          </SectionCard>
+
+          <SectionCard title="Preferencias, Caché y Sincronización">
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-3 py-1">
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">Apariencia</div>
+                  <div className="text-slate-500">Alternar entre modo claro y modo oscuro</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-2 font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {darkMode ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-sky-600" />}
+                  {darkMode ? 'Modo Claro' : 'Modo Oscuro'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 py-1 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">Sincronización Instantánea</div>
+                  <div className="text-slate-500">Última actualización: {fmtHoraSync(lastSyncedAt)}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingNow}
+                  onClick={async () => {
+                    setSyncingNow(true);
+                    try {
+                      await onManualSync();
+                    } finally {
+                      setSyncingNow(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-50 px-3 py-2 font-bold text-white cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
+                  Recargar ahora
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 py-1 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">Limpiar caché local</div>
+                  <div className="text-slate-500">Borra el JSON en caché del navegador sin afectar tus datos en Google Sheets</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearCache}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 px-3 py-2 font-bold hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Limpiar caché
+                </button>
+              </div>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="Mapa de Recursos Google Workspace"
+            subtitle="Referencias fijas de solo lectura integradas en Codigo_API.gs"
+          >
+            <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+              <li>
+                <strong>Hoja maestra:</strong> Control_Financiero_Irvin_Cano{' '}
+                <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">1tECVkHfVEqOleWbZ_e5O_Z84ZfvU57GzWd9z4WJsvz0</code>
+              </li>
+              <li>
+                <strong>Estados de Cuenta:</strong>{' '}
+                <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">13CZMpTvW1s7ND5uHxvgUTy2oDEM5zCiU</code>
+              </li>
+              <li>
+                <strong>Carpeta raíz Drive:</strong>{' '}
+                <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">1pBrf70ISBLpMRAhfbi2fBfSy61yddibx</code>
+              </li>
+              <li>
+                <strong>Respaldo Código App:</strong>{' '}
+                <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">1FVBNMVylUdkzv4qTAtT39QohJtUelsMN</code>
+              </li>
+            </ul>
+          </SectionCard>
+        </div>
+      )}
+    </div>
+  );
+}
