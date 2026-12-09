@@ -2,13 +2,16 @@ import type {
   AppConfig,
   ApplyStatementExtractPayload,
   DashboardData,
+  FinancialCoachResult,
   GeminiStatementAnalysis,
   IngresoPayload,
   OfflineQueueItem,
   PagoPayload,
   ReceiptScanResult,
+  RecurringExpense,
   StatementsResponse,
   TicketPayload,
+  UpdateTicketPayload,
   UploadStatementPayload,
 } from '../types/finance';
 
@@ -16,6 +19,45 @@ const CONFIG_KEY = 'cf_irvin_config_v1';
 const CACHE_KEY = 'cf_irvin_dashboard_cache_v1';
 const STATEMENTS_CACHE_KEY = 'cf_irvin_statements_cache_v1';
 const OFFLINE_QUEUE_KEY = 'cf_irvin_offline_queue_v1';
+const COACH_CACHE_KEY = 'cf_irvin_coach_cache_v1';
+const RECURRING_KEY = 'cf_irvin_recurring_v1';
+
+export function loadCachedCoach(): FinancialCoachResult | null {
+  try {
+    const raw = localStorage.getItem(COACH_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as FinancialCoachResult;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedCoach(res: FinancialCoachResult): void {
+  try {
+    localStorage.setItem(COACH_CACHE_KEY, JSON.stringify(res));
+  } catch {
+    // Ignorar
+  }
+}
+
+export function loadRecurringList(): RecurringExpense[] | null {
+  try {
+    const raw = localStorage.getItem(RECURRING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RecurringExpense[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveRecurringList(items: RecurringExpense[]): void {
+  try {
+    localStorage.setItem(RECURRING_KEY, JSON.stringify(items));
+  } catch {
+    // Ignorar
+  }
+}
 
 export function loadOfflineQueue(): OfflineQueueItem[] {
   try {
@@ -234,6 +276,14 @@ export async function postTicket(cfg: AppConfig, data: TicketPayload) {
   return gasPost<{ ok: boolean; idTicket: string; periodoCorte: string; ambito: string }>(cfg, 'ticket', data);
 }
 
+export async function postUpdateTicket(cfg: AppConfig, data: UpdateTicketPayload) {
+  return gasPost<{ ok: boolean; id: string; periodoCorte: string; message: string }>(cfg, 'update_ticket', data);
+}
+
+export async function postDeleteTicket(cfg: AppConfig, id: string) {
+  return gasPost<{ ok: boolean; id: string; message: string }>(cfg, 'delete_ticket', { id });
+}
+
 export async function postPagoTDC(cfg: AppConfig, data: PagoPayload) {
   return gasPost<{ ok: boolean; idPago: string; tarjeta: string; monto: number; periodo: string }>(cfg, 'pago', data);
 }
@@ -256,13 +306,21 @@ export async function postUploadStatement(cfg: AppConfig, data: UploadStatementP
 
 export async function postTagStatement(
   cfg: AppConfig,
-  data: { fileId: string; tarjeta: string }
+  data: { fileId: string; tarjeta: string; renombrar?: boolean; periodo?: string }
 ) {
-  return gasPost<{ ok: boolean; fileId: string; fileName: string; tarjeta: string; message: string }>(
-    cfg,
-    'tag_statement',
-    data
-  );
+  return gasPost<{
+    ok: boolean;
+    fileId: string;
+    oldName?: string;
+    fileName: string;
+    tarjeta: string;
+    renamed?: boolean;
+    message: string;
+  }>(cfg, 'tag_statement', data);
+}
+
+export async function postFinancialCoach(cfg: AppConfig, enfoque = 'General'): Promise<FinancialCoachResult> {
+  return gasPost<FinancialCoachResult>(cfg, 'financial_coach', { enfoque });
 }
 
 export async function postAnalyzeStatement(

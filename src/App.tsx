@@ -20,10 +20,12 @@ import type {
   AppConfig,
   ApplyStatementExtractPayload,
   DashboardData,
+  FinancialCoachResult,
   GeminiStatementAnalysis,
   IngresoPayload,
   MainNavTab,
   MoreSubTab,
+  MovimientoContado,
   OfflineQueueItem,
   PagoPayload,
   PrefillPago,
@@ -32,6 +34,7 @@ import type {
   RegisterSubTab,
   StatementsResponse,
   TicketPayload,
+  UpdateTicketPayload,
 } from './types/finance';
 import { DEMO_DASHBOARD_DATA, DEMO_STATEMENTS_DATA } from './data/demoData';
 import {
@@ -39,6 +42,7 @@ import {
   fetchDashboard,
   fetchStatements,
   isConfigReady,
+  loadCachedCoach,
   loadCachedDashboard,
   loadCachedStatements,
   loadConfig,
@@ -46,13 +50,17 @@ import {
   postAnalyzeReceipt,
   postAnalyzeStatement,
   postApplyStatementExtract,
+  postDeleteTicket,
   postEmailReminder,
   postEnsurePeriodFolder,
+  postFinancialCoach,
   postIngreso,
   postPagoTDC,
   postTagStatement,
   postTicket,
+  postUpdateTicket,
   postUploadStatement,
+  saveCachedCoach,
   saveCachedDashboard,
   saveCachedStatements,
   saveConfig,
@@ -65,6 +73,7 @@ import { DailyExpensesView } from './components/DailyExpensesView';
 import { RegisterView } from './components/RegisterView';
 import { PaymentsAndPdfsView } from './components/PaymentsAndPdfsView';
 import { MoreViews } from './components/MoreViews';
+import { EditTicketModal } from './components/EditTicketModal';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -137,6 +146,12 @@ export default function App() {
   );
   const [statementsLoading, setStatementsLoading] = useState<boolean>(false);
   const [statementsError, setStatementsError] = useState<string | null>(null);
+
+  // Editor rápido de tickets y Coach Financiero con Gemini
+  const [editingTicket, setEditingTicket] = useState<MovimientoContado | null>(null);
+  const [coachResult, setCoachResult] = useState<FinancialCoachResult | null>(() => loadCachedCoach());
+  const [coachLoading, setCoachLoading] = useState<boolean>(false);
+  const [coachError, setCoachError] = useState<string | null>(null);
 
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -740,18 +755,24 @@ export default function App() {
       fileId,
       tarjeta,
       periodo,
+      renombrar,
     }: {
       fileId: string;
       tarjeta: string;
       periodo: string;
+      renombrar?: boolean;
     }): Promise<{ ok: boolean; message: string }> => {
       if (config.demoMode) {
+        const cleanName = `${tarjeta.replace(/[^a-zA-Z0-9]+/g, '_')}_${periodo}.pdf`;
         setStatements((prev) => {
           if (!prev) return prev;
           const next = structuredClone(prev);
           const folder = next.carpetas.find((c) => c.periodo === periodo);
           const fileObj = folder?.archivos.find((f) => f.id === fileId) || null;
           if (!fileObj) return prev;
+          if (renombrar) {
+            fileObj.name = cleanName;
+          }
           next.cobertura = next.cobertura.map((c) =>
             c.tarjeta === tarjeta ? { ...c, cubierto: true, archivo: fileObj } : c
           );
@@ -763,13 +784,15 @@ export default function App() {
           };
           return next;
         });
-        const msg = `Simulado en Modo Demo: PDF vinculado a ${tarjeta}.`;
+        const msg = renombrar
+          ? `Simulado en Modo Demo: PDF renombrado a ${cleanName}.`
+          : `Simulado en Modo Demo: PDF vinculado a ${tarjeta}.`;
         showToast('ok', msg);
         return { ok: true, message: msg };
       }
 
       try {
-        const res = await postTagStatement(config, { fileId, tarjeta });
+        const res = await postTagStatement(config, { fileId, tarjeta, renombrar, periodo });
         await syncStatements(periodo);
         showToast('ok', res.message);
         return { ok: true, message: res.message };
@@ -781,6 +804,150 @@ export default function App() {
     },
     [config, showToast, syncStatements]
   );
+
+  const handleUpdateTicket = useCallback(
+    async (payload: UpdateTicketPayload): Promise<{ ok: boolean; message: string }> => {
+      setData((prev) => {
+        const next = structuredClone(prev);
+        const idx = next.movimientosContado.findIndex((m) => m.id === payload.id);
+        if (idx !== -1) {
+          const old = next.movimientosContado[idx];
+          const delta = payload.monto - (Number(old.monto) || 0);
+          next.movimientosContado[idx] = {
+            ...old,
+            fecha: payload.fecha,
+            tarjeta: payload.tarjeta,
+            concepto: payload.concepto,
+            categoria: payload.categoria,
+            monto: payload.monto,
+            ambito: payload.ambito,
+            notas: payload.notas,
+          };
+          next.totalContado = Math.round((next.totalContado + delta) * 100) / 100;
+        }
+        return next;
+      });
+
+      if (config.demoMode) {
+        const msg = `Ticket actualizado en Modo Demo (${payload.concepto} · ${fmtMXN(payload.monto)}).`;
+        showToast('ok', msg);
+        return { ok: true, message: msg };
+      }
+
+      try {
+        const res = await postUpdateTicket(config, payload);
+        showToast('ok', res.message);
+        void syncDashboard(config);
+        return { ok: true, message: res.message };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo actualizar el ticket.';
+        showToast('err', msg);
+        void syncDashboard(config);
+        return { ok: false, message: msg };
+      }
+    },
+    [config, showToast, syncDashboard]
+  );
+
+  const handleDeleteTicket = useCallback(
+    async (id: string): Promise<{ ok: boolean; message: string }> => {
+      setData((prev) => {
+        const next = structuredClone(prev);
+        const idx = next.movimientosContado.findIndex((m) => m.id === id);
+        if (idx !== -1) {
+          const removed = next.movimientosContado[idx];
+          next.movimientosContado.splice(idx, 1);
+          next.totalContado = Math.max(0, Math.round((next.totalContado - (Number(removed.monto) || 0)) * 100) / 100);
+        }
+        return next;
+      });
+
+      if (config.demoMode) {
+        const msg = `Ticket ${id} eliminado en Modo Demo.`;
+        showToast('ok', msg);
+        return { ok: true, message: msg };
+      }
+
+      try {
+        const res = await postDeleteTicket(config, id);
+        showToast('ok', res.message);
+        void syncDashboard(config);
+        return { ok: true, message: res.message };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo eliminar el ticket.';
+        showToast('err', msg);
+        void syncDashboard(config);
+        return { ok: false, message: msg };
+      }
+    },
+    [config, showToast, syncDashboard]
+  );
+
+  const handleRunCoach = useCallback(async () => {
+    setCoachLoading(true);
+    setCoachError(null);
+    if (config.demoMode) {
+      const disp = Number(data.kpis?.disponibleBanco) || 0;
+      const corte = (data.tarjetas || []).reduce((s, t) => s + (Number(t.pagoCorte) || 0), 0);
+      const topCard = [...(data.tarjetas || [])]
+        .filter((t) => t.limite > 0)
+        .sort((a, b) => b.total / b.limite - a.total / a.limite)[0];
+      const topPct = topCard ? Math.round((topCard.total / topCard.limite) * 100) : 0;
+      const demoCoach: FinancialCoachResult = {
+        ok: true,
+        modelo: 'gemini-3.5-flash-lite (demo)',
+        generatedAt: new Date().toISOString(),
+        puntajeSalud: disp >= corte ? 78 : 64,
+        estadoGeneral: disp >= corte ? 'En ruta controlada' : 'Atención en liquidez',
+        resumenEjecutivo: `Tu liquidez en banco (${fmtMXN(disp)}) frente a pagos al corte (${fmtMXN(corte)}) te permite cubrir tus vencimientos próximos manteniendo tu reserva de Futuro y Protección intacta.`,
+        accionesSemana: [
+          {
+            prioridad: 'alta',
+            titulo: 'Liquida primero los cortes de los próximos 5 días',
+            detalle: 'Prioriza cualquier tarjeta con vencimiento cercano para mantener cero intereses moratorios.',
+            impactoEstimado: 'Evita intereses >40% CAT',
+          },
+          {
+            prioridad: 'media',
+            titulo: 'Mantén freno estricto a nuevos MSI hasta marzo 2027',
+            detalle: 'Cada mes sin nuevos MSI reduce tus cuotas fijas hasta bajarlas debajo de tu nómina.',
+            impactoEstimado: 'Equilibrio en 2027-03',
+          },
+          {
+            prioridad: 'oportunidad',
+            titulo: 'Baja utilización en tu tarjeta más cargada',
+            detalle: topCard
+              ? `${topCard.nombre} está al ${topPct}% de su límite; mantenerla debajo del 30% fortalece tu Buró.`
+              : 'Mantén cada tarjeta por debajo del 30% de su línea antes de su fecha de corte.',
+            impactoEstimado: '+Score en Buró de Crédito',
+          },
+        ],
+        alertaBuro: topCard
+          ? `${topCard.nombre} tiene ${topPct}% de utilización; evita cargos nuevos ahí antes de su corte.`
+          : 'Tus tarjetas principales se mantienen bajo control de utilización.',
+        consejoMsi:
+          'Si recibes un ingreso extra, adelanta las 2 compras MSI con menos cuotas restantes para liberar flujo mensual de inmediato.',
+      };
+      setCoachResult(demoCoach);
+      saveCachedCoach(demoCoach);
+      setCoachLoading(false);
+      showToast('ok', 'Diagnóstico generado (Modo Demo).');
+      return;
+    }
+
+    try {
+      const res = await postFinancialCoach(config, 'General');
+      setCoachResult(res);
+      saveCachedCoach(res);
+      showToast('ok', `Diagnóstico financiero actualizado con ${res.modelo}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo generar el diagnóstico con Gemini.';
+      setCoachError(msg);
+      showToast('err', msg);
+    } finally {
+      setCoachLoading(false);
+    }
+  }, [config, data.kpis?.disponibleBanco, data.tarjetas, showToast]);
 
   const handleApplyStatementExtract = useCallback(
     async (payload: ApplyStatementExtractPayload): Promise<{ ok: boolean; message: string }> => {
@@ -1085,10 +1252,14 @@ export default function App() {
             recordatorios={recordatorios}
             onGoToReminders={() => setMainTab('pagos_pdfs')}
             onQuickPay={handleQuickPay}
+            coachResult={coachResult}
+            coachLoading={coachLoading}
+            coachError={coachError}
+            onRunCoach={handleRunCoach}
           />
         )}
 
-        {mainTab === 'diarios' && <DailyExpensesView data={data} />}
+        {mainTab === 'diarios' && <DailyExpensesView data={data} onEditTicket={setEditingTicket} />}
 
         {mainTab === 'registrar' && (
           <RegisterView
@@ -1139,9 +1310,21 @@ export default function App() {
               setLastSyncedAt(null);
               showToast('ok', 'Caché local eliminado. Recarga para volver a sincronizar.');
             }}
+            onEditTicket={setEditingTicket}
+            onRegisterRecurring={handleSubmitTicket}
           />
         )}
       </main>
+
+      {editingTicket && (
+        <EditTicketModal
+          ticket={editingTicket}
+          data={data}
+          onClose={() => setEditingTicket(null)}
+          onSave={handleUpdateTicket}
+          onDelete={handleDeleteTicket}
+        />
+      )}
 
       {/* Navegación Inferior Móvil Fija (5 accesos obligatorios) */}
       <nav

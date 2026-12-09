@@ -293,6 +293,51 @@ export interface UploadStatementPayload {
   base64Data: string;
 }
 
+export interface UpdateTicketPayload {
+  id: string;
+  fecha: string;
+  tarjeta: string;
+  concepto: string;
+  categoria: string;
+  cajita: string;
+  monto: number;
+  ambito: 'Personal' | 'Negocio - SnackPaws';
+  notas: string;
+}
+
+export interface RecurringExpense {
+  id: string;
+  nombre: string;
+  monto: number;
+  diaCobro: number;
+  tarjeta: string;
+  categoria: string;
+  cajita: string;
+  ambito: 'Personal' | 'Negocio - SnackPaws';
+  frecuencia: 'Mensual' | 'Bimestral';
+  keywords: string[];
+}
+
+export interface CoachActionItem {
+  prioridad: 'alta' | 'media' | 'oportunidad' | string;
+  titulo: string;
+  detalle: string;
+  impactoEstimado: string;
+}
+
+export interface FinancialCoachResult {
+  ok: boolean;
+  error?: string;
+  modelo: string;
+  generatedAt: string;
+  puntajeSalud: number;
+  estadoGeneral: string;
+  resumenEjecutivo: string;
+  accionesSemana: CoachActionItem[];
+  alertaBuro: string;
+  consejoMsi: string;
+}
+
 export interface PrefillPago {
   tarjeta: string;
   monto: number;
@@ -300,6 +345,6 @@ export interface PrefillPago {
 }
 
 export type MainNavTab = 'dashboard' | 'diarios' | 'registrar' | 'pagos_pdfs' | 'mas';
-export type MoreSubTab = 'deudas' | 'contado' | 'balance' | 'snackpaws' | 'tarjetas' | 'ajustes';
+export type MoreSubTab = 'deudas' | 'fijos' | 'contado' | 'balance' | 'snackpaws' | 'tarjetas' | 'ajustes';
 export type RegisterSubTab = 'ticket' | 'pago' | 'ingreso';
 export type PagosPdfsSubTab = 'recordatorios' | 'pdfs';

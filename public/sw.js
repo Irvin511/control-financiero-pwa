@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cf-irvin-shell-v3';
+const CACHE_NAME = 'cf-irvin-shell-v4';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (event) => {

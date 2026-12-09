@@ -66,6 +66,7 @@ interface PaymentsAndPdfsViewProps {
     fileId: string;
     tarjeta: string;
     periodo: string;
+    renombrar?: boolean;
   }) => Promise<{ ok: boolean; message: string }>;
   onSendEmailReminder: (rec: RecordatorioPago) => Promise<{ ok: boolean; message: string }>;
 }
@@ -1181,6 +1182,35 @@ export function PaymentsAndPdfsView({
                             ))}
                           </select>
                         )}
+                        {matchedEntry &&
+                          !f.name
+                            .toLowerCase()
+                            .includes(activeFolderObj.periodo.toLowerCase()) && (
+                            <button
+                              type="button"
+                              disabled={taggingFileId === f.id}
+                              onClick={async () => {
+                                setTaggingFileId(f.id);
+                                try {
+                                  await onTagPdf({
+                                    fileId: f.id,
+                                    tarjeta: matchedEntry.tarjeta,
+                                    periodo: activeFolderObj.periodo,
+                                    renombrar: true,
+                                  });
+                                } finally {
+                                  setTaggingFileId(null);
+                                }
+                              }}
+                              title={`Renombrar limpio en Drive a ${matchedEntry.tarjeta.replace(/[^a-zA-Z0-9]+/g, '_')}_${activeFolderObj.periodo}.pdf`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 px-2 py-1 text-[11px] font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 cursor-pointer"
+                            >
+                              {taggingFileId === f.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : null}
+                              Ordenar nombre
+                            </button>
+                          )}
                         <button
                           type="button"
                           disabled={analyzingFileId === f.id}

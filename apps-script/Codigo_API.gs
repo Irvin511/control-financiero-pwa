@@ -276,6 +276,12 @@ function doPost(e) {
     if (action === 'ticket') {
       return jsonResponse_(registrarTicket(data));
     }
+    if (action === 'update_ticket') {
+      return jsonResponse_(editarTicket(data));
+    }
+    if (action === 'delete_ticket') {
+      return jsonResponse_(eliminarTicket(data));
+    }
     if (action === 'pago') {
       return jsonResponse_(registrarPagoTDC(data));
     }
@@ -293,6 +299,9 @@ function doPost(e) {
     }
     if (action === 'analyze_receipt') {
       return jsonResponse_(analizarTicketImagenConGemini(data));
+    }
+    if (action === 'financial_coach') {
+      return jsonResponse_(generarDiagnosticoGemini(data));
     }
     if (action === 'apply_statement_extract') {
       return jsonResponse_(aplicarExtraccionEstadoCuenta(data));
@@ -771,6 +780,80 @@ function registrarTicket(datos) {
   return { ok: true, idTicket: idTicket, periodoCorte: periodoCorte, ambito: ambito };
 }
 
+function editarTicket(datos) {
+  var ss = getSS_();
+  var hojaTickets = ss.getSheetByName('Tickets');
+  var hojaTarjetas = ss.getSheetByName('Tarjetas');
+  if (!hojaTickets) return { ok: false, error: 'No se encontró la hoja Tickets.' };
+
+  var idBuscar = String((datos && datos.id) || '').trim();
+  if (!idBuscar) return { ok: false, error: 'Falta ID del ticket a editar.' };
+
+  var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
+  if (monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+
+  var dataTk = hojaTickets.getDataRange().getValues();
+  for (var i = 1; i < dataTk.length; i++) {
+    if (String(dataTk[i][0] || '').trim() === idBuscar) {
+      var rowNum = i + 1;
+      var fecha = String(datos.fecha || '').slice(0, 10);
+      var tarjeta = String(datos.tarjeta || '').trim();
+      var concepto = String(datos.concepto || '').trim();
+      var categoria = String(datos.categoria || 'Otros').trim();
+      var cajita = String(datos.cajita || 'Otros').trim();
+      var notas = String(datos.notas || '').trim();
+      var ambito = String(datos.ambito || 'Personal').trim();
+
+      var diaCorte = 28;
+      if (hojaTarjetas) {
+        var dataT = hojaTarjetas.getDataRange().getValues();
+        for (var t = 1; t < dataT.length; t++) {
+          if (String(dataT[t][0]).trim() === tarjeta) {
+            diaCorte = Number(dataT[t][2]) || 28;
+            break;
+          }
+        }
+      }
+      var periodoCorte = fecha ? calcularPeriodoCorte(fecha, diaCorte) : String(dataTk[i][8] || '');
+
+      if (fecha) hojaTickets.getRange(rowNum, 2).setValue(fecha);
+      if (tarjeta) hojaTickets.getRange(rowNum, 3).setValue(tarjeta);
+      if (concepto) hojaTickets.getRange(rowNum, 4).setValue(concepto);
+      hojaTickets.getRange(rowNum, 5).setValue(categoria);
+      hojaTickets.getRange(rowNum, 6).setValue(monto);
+      if (periodoCorte) hojaTickets.getRange(rowNum, 9).setValue(periodoCorte);
+      hojaTickets.getRange(rowNum, 10).setValue(cajita);
+      hojaTickets.getRange(rowNum, 11).setValue(notas);
+      hojaTickets.getRange(rowNum, 13).setValue(ambito);
+
+      return { ok: true, id: idBuscar, periodoCorte: periodoCorte, message: 'Ticket ' + idBuscar + ' actualizado en Google Sheets.' };
+    }
+  }
+  return { ok: false, error: 'No se encontró el ticket ' + idBuscar + ' en la hoja Tickets.' };
+}
+
+function eliminarTicket(datos) {
+  var ss = getSS_();
+  var hojaTickets = ss.getSheetByName('Tickets');
+  if (!hojaTickets) return { ok: false, error: 'No se encontró la hoja Tickets.' };
+
+  var idBuscar = String((datos && datos.id) || '').trim();
+  if (!idBuscar) return { ok: false, error: 'Falta ID del ticket a eliminar.' };
+
+  var dataTk = hojaTickets.getDataRange().getValues();
+  for (var i = 1; i < dataTk.length; i++) {
+    if (String(dataTk[i][0] || '').trim() === idBuscar) {
+      var tipoPago = String(dataTk[i][6] || '').trim();
+      if (tipoPago === 'MSI') {
+        return { ok: false, error: 'Por seguridad, los tickets a MSI con cuotas activas deben editarse directamente en Sheets.' };
+      }
+      hojaTickets.deleteRow(i + 1);
+      return { ok: true, id: idBuscar, message: 'Ticket ' + idBuscar + ' eliminado de Tickets.' };
+    }
+  }
+  return { ok: false, error: 'No se encontró el ticket ' + idBuscar + '.' };
+}
+
 function registrarIngreso(datos) {
   var ss = getSS_();
   var tz = ss.getSpreadsheetTimeZone() || 'America/Mexico_City';
@@ -1016,17 +1099,50 @@ function listarEstadosDeCuenta(periodoSolicitado) {
 function vincularPdfATarjeta(datos) {
   var fileId = String((datos && datos.fileId) || '').trim();
   var tarjeta = String((datos && datos.tarjeta) || '').trim();
+  var renombrar = Boolean(datos && datos.renombrar);
+  var periodo = String((datos && datos.periodo) || '').trim();
   if (!fileId || !tarjeta) {
     return { ok: false, error: 'Falta fileId o tarjeta para vincular el PDF.' };
   }
   var file = DriveApp.getFileById(fileId);
+  var oldName = file.getName();
   file.setDescription('Tarjeta: ' + tarjeta);
+
+  var finalName = oldName;
+  var renamed = false;
+  if (renombrar) {
+    var per = /^\d{4}-\d{2}$/.test(periodo)
+      ? periodo
+      : Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'America/Mexico_City', 'yyyy-MM');
+    var baseName = sanitizarNombreArchivo_(tarjeta) + '_' + per;
+    var candidate = baseName + '.pdf';
+
+    if (oldName !== candidate) {
+      var parents = file.getParents();
+      var parentFolder = parents.hasNext() ? parents.next() : null;
+      if (parentFolder) {
+        var suffix = 2;
+        while (parentFolder.getFilesByName(candidate).hasNext()) {
+          candidate = baseName + '_' + suffix + '.pdf';
+          suffix++;
+        }
+      }
+      file.setName(candidate);
+      finalName = candidate;
+      renamed = true;
+    }
+  }
+
   return {
     ok: true,
     fileId: fileId,
-    fileName: file.getName(),
+    oldName: oldName,
+    fileName: finalName,
     tarjeta: tarjeta,
-    message: 'PDF vinculado a ' + tarjeta + ' (sin modificar ni borrar el archivo).'
+    renamed: renamed,
+    message: renamed
+      ? 'Renombrado a ' + finalName + ' y vinculado a ' + tarjeta + '.'
+      : 'PDF vinculado a ' + tarjeta + ' (sin modificar ni borrar el archivo).'
   };
 }
 
@@ -1469,6 +1585,130 @@ function aplicarExtraccionEstadoCuenta(datos) {
     ticketsImportados: ticketsImportados,
     tarjetaActualizada: tarjetaActualizada,
     message: 'Importados ' + ticketsImportados + ' movimiento(s) en Tickets' + (tarjetaActualizada ? ' y actualizado corte en Tarjetas (fórmulas intactas).' : '.')
+  };
+}
+
+function generarDiagnosticoGemini(datos) {
+  var apiKey = getGeminiApiKey_();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: 'GEMINI_API_KEY no está configurada en Propiedades del script de Apps Script.'
+    };
+  }
+
+  var snap = obtenerDatosWebApp();
+  if (snap && snap.error) return { ok: false, error: snap.error };
+
+  var totalDeuda = 0, totalMSI = 0, totalLimite = 0;
+  var tarjetasAltoUso = [];
+  for (var i = 0; i < snap.tarjetas.length; i++) {
+    var t = snap.tarjetas[i];
+    totalDeuda += Number(t.total) || 0;
+    totalMSI += Number(t.msi) || 0;
+    totalLimite += Number(t.limite) || 0;
+    var uso = t.limite > 0 ? (t.total / t.limite) * 100 : 0;
+    if (uso >= 30) {
+      tarjetasAltoUso.push(t.nombre + ' (' + uso.toFixed(1) + '%, deuda $' + Math.round(t.total) + ')');
+    }
+  }
+
+  var catMap = {};
+  var hormigaTot = 0, hormigaCount = 0;
+  for (var j = 0; j < snap.movimientosContado.length; j++) {
+    var m = snap.movimientosContado[j];
+    var cat = m.categoria || 'Otros';
+    catMap[cat] = (catMap[cat] || 0) + (Number(m.monto) || 0);
+    if ((Number(m.monto) || 0) <= 250) {
+      hormigaTot += Number(m.monto) || 0;
+      hormigaCount++;
+    }
+  }
+  var topCats = Object.keys(catMap)
+    .map(function(k) { return k + ': $' + Math.round(catMap[k]); })
+    .slice(0, 5);
+
+  var proximosPagos = (snap.recordatorios || []).slice(0, 5).map(function(r) {
+    return r.tarjeta + ' ($' + r.montoCorte + ', en ' + r.diasRestantes + ' días)';
+  });
+
+  var msiCortos = (snap.bolaDeNieve || []).slice(0, 5).map(function(b) {
+    return b.concepto + ' en ' + b.tarjeta + ' (' + b.cuotas + ' cuotas, $' + b.pagoMensual + '/mes, saldo $' + b.saldo + ')';
+  });
+
+  var resumenNumerico = {
+    nominaMensualPromedio: 19094.26,
+    metaEquilibrioMsi: 'marzo 2027',
+    deudaTotal: Math.round(totalDeuda),
+    saldoMSI: Math.round(totalMSI),
+    cuotasMSIMesActual: Math.round(snap.kpis.cuotasDic || 0),
+    utilizacionGlobalPct: totalLimite > 0 ? Math.round((totalDeuda / totalLimite) * 1000) / 10 : 0,
+    disponibleBanco: Math.round(snap.kpis.disponibleBanco || 0),
+    futuroProteccionPprFinsus: Math.round(snap.kpis.futuroProteccion || 0),
+    saldoSiVale: Math.round(snap.kpis.saldoSiVale || 0),
+    tarjetasSobre30PctBuro: tarjetasAltoUso,
+    proximosPagosAlCorte: proximosPagos,
+    topCategoriasContado: topCats,
+    gastoHormigaTotal: Math.round(hormigaTot),
+    gastoHormigaCompras: hormigaCount,
+    msiMasCortosBolaDeNieve: msiCortos,
+    snackPaws: {
+      ventas: snap.snackPaws.ventas,
+      gastos: snap.snackPaws.gastos,
+      topeMensual: snap.snackPaws.presupuesto
+    },
+    enfoqueSolicitado: (datos && datos.enfoque) ? String(datos.enfoque) : 'General'
+  };
+
+  var prompt = [
+    'Eres un asesor financiero personal senior en México (directo, empático, basado en datos reales en MXN).',
+    'Analiza este resumen financiero real de Irvin Cano y devuelve EXCLUSIVAMENTE un JSON válido (sin markdown) con acciones muy concretas para esta semana:',
+    JSON.stringify(resumenNumerico),
+    '',
+    'Estructura JSON exacta:',
+    '{',
+    '  "puntajeSalud": 75,',
+    '  "estadoGeneral": "frase corta de 3-5 palabras ej. Liquidez sólida, cuida MSI",',
+    '  "resumenEjecutivo": "2 frases claras con números concretos en MXN sobre su situación hoy",',
+    '  "accionesSemana": [',
+    '    { "prioridad": "alta", "titulo": "acción concreta", "detalle": "explicación práctica con monto y tarjeta", "impactoEstimado": "beneficio concreto en MXN o Buró" },',
+    '    { "prioridad": "media", "titulo": "...", "detalle": "...", "impactoEstimado": "..." },',
+    '    { "prioridad": "oportunidad", "titulo": "...", "detalle": "...", "impactoEstimado": "..." }',
+    '  ],',
+    '  "alertaBuro": "1 frase sobre las tarjetas >30% de utilización",',
+    '  "consejoMsi": "1 frase sobre cómo proteger o adelantar el punto de equilibrio de marzo 2027"',
+    '}'
+  ].join('\n');
+
+  var callRes = llamarGeminiConFallback_(apiKey, {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.25, responseMimeType: 'application/json' }
+  });
+
+  if (!callRes.ok) {
+    return {
+      ok: false,
+      error: 'Gemini devolvió HTTP ' + callRes.code + ' (' + callRes.model + '): ' + String(callRes.text || '').slice(0, 260)
+    };
+  }
+
+  var parsedApi = JSON.parse(callRes.text);
+  var outText = parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts
+    ? String(parsedApi.candidates[0].content.parts[0].text || '').trim()
+    : '';
+  outText = outText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  var coach = JSON.parse(outText);
+
+  return {
+    ok: true,
+    modelo: callRes.model || GEMINI_MODEL,
+    generatedAt: new Date().toISOString(),
+    puntajeSalud: Math.max(0, Math.min(100, Math.round(Number(coach.puntajeSalud) || 70))),
+    estadoGeneral: String(coach.estadoGeneral || 'Diagnóstico generado').trim(),
+    resumenEjecutivo: String(coach.resumenEjecutivo || '').trim(),
+    accionesSemana: Array.isArray(coach.accionesSemana) ? coach.accionesSemana.slice(0, 4) : [],
+    alertaBuro: String(coach.alertaBuro || '').trim(),
+    consejoMsi: String(coach.consejoMsi || '').trim()
   };
 }
 

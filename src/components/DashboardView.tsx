@@ -5,8 +5,10 @@ import {
   CalendarClock,
   CreditCard,
   Landmark,
+  Loader2,
   Percent,
   Shield,
+  Sparkles,
   TrendingDown,
   Wallet,
 } from 'lucide-react';
@@ -23,10 +25,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { DashboardData, PrefillPago, RecordatorioPago } from '../types/finance';
+import type { DashboardData, FinancialCoachResult, PrefillPago, RecordatorioPago } from '../types/finance';
 import {
   fmtCompactMXN,
   fmtFechaLargaEs,
+  fmtHoraSync,
   fmtMXN,
   getEnCurso,
   NOMINA_PROMEDIO_MENSUAL,
@@ -36,13 +39,26 @@ import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
 interface DashboardViewProps {
   data: DashboardData;
   recordatorios: RecordatorioPago[];
+  coachResult: FinancialCoachResult | null;
+  coachLoading: boolean;
+  coachError: string | null;
+  onRunCoach: () => Promise<void>;
   onGoToReminders: () => void;
   onQuickPay: (prefill: PrefillPago) => void;
 }
 
 const DONUT_PALETTE = ['#0f766e', '#0284c7', '#f59e0b', '#f97316', '#10b981', '#6366f1', '#ec4899', '#64748b'];
 
-export function DashboardView({ data, recordatorios, onGoToReminders, onQuickPay }: DashboardViewProps) {
+export function DashboardView({
+  data,
+  recordatorios,
+  coachResult,
+  coachLoading,
+  coachError,
+  onRunCoach,
+  onGoToReminders,
+  onQuickPay,
+}: DashboardViewProps) {
   const [selectedMsiPeriod, setSelectedMsiPeriod] = useState<string | null>(null);
 
   const metrics = useMemo(() => {
@@ -338,6 +354,119 @@ export function DashboardView({ data, recordatorios, onGoToReminders, onQuickPay
             Margen libre para gastos/ahorro: <strong className="tabular-nums text-teal-700 dark:text-teal-300">{fmtMXN(metrics.libreMes)}</strong>
           </span>
         </div>
+      </SectionCard>
+
+      {/* Coach Financiero del Mes con Gemini (Diagnóstico en 1 toque) */}
+      <SectionCard
+        title="Coach Financiero con Gemini (Diagnóstico en 1 toque)"
+        subtitle={
+          coachResult
+            ? `Último análisis (${coachResult.modelo}) · ${fmtHoraSync(coachResult.generatedAt)}`
+            : 'Analiza tus KPIs, tarjetas >30% Buró, gasto hormiga y ruta a marzo 2027 para darte 3 acciones concretas esta semana'
+        }
+        right={
+          <button
+            type="button"
+            disabled={coachLoading}
+            onClick={() => void onRunCoach()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-teal-700 to-sky-600 hover:from-teal-600 hover:to-sky-500 disabled:opacity-60 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs transition cursor-pointer"
+          >
+            {coachLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {coachLoading ? 'Analizando...' : coachResult ? 'Actualizar diagnóstico' : 'Generar diagnóstico'}
+          </button>
+        }
+      >
+        {coachError && (
+          <div className="mb-3 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs font-semibold text-red-700 dark:text-red-300">
+            {coachError}
+          </div>
+        )}
+
+        {!coachResult ? (
+          <div className="rounded-xl bg-teal-50/50 dark:bg-teal-950/25 border border-teal-200/70 dark:border-teal-900/50 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+            Pulsa <strong>Generar diagnóstico</strong> para recibir un puntaje de salud financiera (0–100) y <strong>3 acciones prioritarias</strong> calculadas con tus números reales del mes.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 p-3.5">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      coachResult.puntajeSalud >= 75
+                        ? 'ok'
+                        : coachResult.puntajeSalud >= 55
+                        ? 'warn'
+                        : 'bad'
+                    }
+                    className="tabular-nums text-xs"
+                  >
+                    Salud: {coachResult.puntajeSalud}/100
+                  </Badge>
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    {coachResult.estadoGeneral}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {coachResult.resumenEjecutivo}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {(coachResult.accionesSemana || []).map((acc, idx) => (
+                <div
+                  key={`${acc.titulo}-${idx}`}
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/50 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge
+                      variant={
+                        acc.prioridad === 'alta'
+                          ? 'bad'
+                          : acc.prioridad === 'media'
+                          ? 'warn'
+                          : 'ok'
+                      }
+                    >
+                      {acc.prioridad === 'alta'
+                        ? 'Prioridad Alta'
+                        : acc.prioridad === 'media'
+                        ? 'Prioridad Media'
+                        : 'Oportunidad'}
+                    </Badge>
+                  </div>
+                  <div className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                    {acc.titulo}
+                  </div>
+                  <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {acc.detalle}
+                  </p>
+                  {acc.impactoEstimado && (
+                    <div className="pt-1 text-[11px] font-bold text-teal-700 dark:text-teal-300">
+                      Impacto: {acc.impactoEstimado}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {(coachResult.alertaBuro || coachResult.consejoMsi) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11.5px]">
+                {coachResult.alertaBuro && (
+                  <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60 p-2.5 text-amber-900 dark:text-amber-200">
+                    <strong>Buró (30%):</strong> {coachResult.alertaBuro}
+                  </div>
+                )}
+                {coachResult.consejoMsi && (
+                  <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 p-2.5 text-emerald-900 dark:text-emerald-200">
+                    <strong>Plan Mar 2027:</strong> {coachResult.consejoMsi}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </SectionCard>
 
       {/* Cascada de Flujo Mensual (Waterfall) + Progreso PPR GNP y Sí Vale */}

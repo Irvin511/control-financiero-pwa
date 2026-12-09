@@ -9,9 +9,12 @@ import {
   Loader2,
   Moon,
   PawPrint,
+  Pencil,
   PlayCircle,
+  Plus,
   Receipt,
   RefreshCw,
+  Repeat,
   Scale,
   Search,
   Settings,
@@ -34,7 +37,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { AppConfig, DashboardData, MoreSubTab } from '../types/finance';
+import type {
+  AppConfig,
+  DashboardData,
+  MoreSubTab,
+  MovimientoContado,
+  RecurringExpense,
+  TicketPayload,
+} from '../types/finance';
 import {
   calcularApalancamiento,
   fmtDiaCorto,
@@ -43,8 +53,9 @@ import {
   getEnCurso,
   hoyLocalISO,
   NOMINA_PROMEDIO_MENSUAL,
+  periodoActualYYYYMM,
 } from '../utils/format';
-import { testConnection } from '../services/api';
+import { loadRecurringList, saveRecurringList, testConnection } from '../services/api';
 import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
 
 interface MoreViewsProps {
@@ -58,10 +69,76 @@ interface MoreViewsProps {
   onSaveConfig: (cfg: AppConfig) => void;
   onManualSync: () => Promise<void>;
   onClearCache: () => void;
+  onEditTicket: (ticket: MovimientoContado) => void;
+  onRegisterRecurring: (payload: TicketPayload) => Promise<{ ok: boolean; message: string }>;
 }
+
+const DEFAULT_RECURRING: RecurringExpense[] = [
+  {
+    id: 'rec-movistar',
+    nombre: 'Movistar (Plan Celular)',
+    monto: 489,
+    diaCobro: 21,
+    tarjeta: 'Mercado Pago (4199)',
+    categoria: 'Movistar',
+    cajita: 'Comunicación',
+    ambito: 'Personal',
+    frecuencia: 'Mensual',
+    keywords: ['movistar', 'telefonica'],
+  },
+  {
+    id: 'rec-meli',
+    nombre: 'Meli+ (Mercado Libre)',
+    monto: 49.9,
+    diaCobro: 16,
+    tarjeta: 'Mercado Pago (4199)',
+    categoria: 'Entretenimiento y Suscripciones',
+    cajita: 'Gustos y Café',
+    ambito: 'Personal',
+    frecuencia: 'Mensual',
+    keywords: ['meli', 'melimas', 'meli+'],
+  },
+  {
+    id: 'rec-ppr',
+    nombre: 'PPR GNP Proyecta',
+    monto: 3028.65,
+    diaCobro: 12,
+    tarjeta: 'Volaris INVEX 0 (7074)',
+    categoria: 'PPR',
+    cajita: 'Futuro y Protección',
+    ambito: 'Personal',
+    frecuencia: 'Mensual',
+    keywords: ['ppr', 'gnp'],
+  },
+  {
+    id: 'rec-googleone',
+    nombre: 'Google One',
+    monto: 666.33,
+    diaCobro: 21,
+    tarjeta: 'F_Credit (2074)',
+    categoria: 'Entretenimiento y Suscripciones',
+    cajita: 'Gustos y Café',
+    ambito: 'Personal',
+    frecuencia: 'Mensual',
+    keywords: ['google one', 'google'],
+  },
+  {
+    id: 'rec-internet',
+    nombre: 'Internet Casa',
+    monto: 599,
+    diaCobro: 15,
+    tarjeta: 'BBVA Azul (7114)',
+    categoria: 'Internet',
+    cajita: 'Casa y Servicios',
+    ambito: 'Personal',
+    frecuencia: 'Bimestral',
+    keywords: ['internet', 'totalplay', 'telmex', 'izzi'],
+  },
+];
 
 const SUB_TABS: Array<{ id: MoreSubTab; label: string; icon: typeof Target }> = [
   { id: 'deudas', label: 'Deudas', icon: Target },
+  { id: 'fijos', label: 'Fijos', icon: Repeat },
   { id: 'contado', label: 'Contado', icon: Receipt },
   { id: 'balance', label: 'Balance', icon: Scale },
   { id: 'snackpaws', label: 'SnackPaws', icon: PawPrint },
@@ -80,8 +157,23 @@ export function MoreViews({
   onSaveConfig,
   onManualSync,
   onClearCache,
+  onEditTicket,
+  onRegisterRecurring,
 }: MoreViewsProps) {
   const [contadoQuery, setContadoQuery] = useState('');
+
+  // Radar de Suscripciones y Pagos Fijos
+  const [recurringItems, setRecurringItems] = useState<RecurringExpense[]>(
+    () => loadRecurringList() || DEFAULT_RECURRING
+  );
+  const [showAddRecurring, setShowAddRecurring] = useState(false);
+  const [recNombre, setRecNombre] = useState('');
+  const [recMonto, setRecMonto] = useState('');
+  const [recDia, setRecDia] = useState('15');
+  const [recTarjeta, setRecTarjeta] = useState(data.tarjetas?.[0]?.nombre || 'Mercado Pago (4199)');
+  const [recCategoria, setRecCategoria] = useState('Entretenimiento y Suscripciones');
+  const [recFrecuencia, setRecFrecuencia] = useState<'Mensual' | 'Bimestral'>('Mensual');
+  const [registeringRecId, setRegisteringRecId] = useState<string | null>(null);
 
   // Simulador What-If Bola de Nieve MSI
   const [simPaidIds, setSimPaidIds] = useState<Record<number, boolean>>({});
@@ -175,6 +267,92 @@ export function MoreViews({
     const snack = all.filter((m) => m.ambito === 'Negocio - SnackPaws').reduce((s, m) => s + (Number(m.monto) || 0), 0);
     return { all, filtered, total, personal, snack };
   }, [data.movimientosContado, contadoQuery]);
+
+  // --- FIJOS / SUSCRIPCIONES ---
+  const currentMonthKey = useMemo(() => periodoActualYYYYMM(), []);
+  const recurringStats = useMemo(() => {
+    const movsMes = (data.movimientosContado || []).filter(
+      (m) => (m.fecha || '').slice(0, 7) === currentMonthKey || m.periodo === currentMonthKey
+    );
+    const msiActivos = data.bolaDeNieve || [];
+
+    const enriched = recurringItems.map((item) => {
+      const kws = (item.keywords && item.keywords.length > 0 ? item.keywords : [item.nombre.toLowerCase()]).map((k) =>
+        k.toLowerCase()
+      );
+      const matchedMov = movsMes.find((m) => {
+        const hay = `${m.concepto} ${m.categoria}`.toLowerCase();
+        return kws.some((kw) => kw && hay.includes(kw)) || m.categoria.toLowerCase() === item.categoria.toLowerCase();
+      });
+      const matchedMsi = msiActivos.find((b) => {
+        const hay = b.concepto.toLowerCase();
+        return kws.some((kw) => kw && hay.includes(kw));
+      });
+      const estado: 'pagado' | 'msi' | 'pendiente' = matchedMov ? 'pagado' : matchedMsi ? 'msi' : 'pendiente';
+      const mensualEquivalente = item.frecuencia === 'Bimestral' ? item.monto / 2 : item.monto;
+      return { ...item, estado, matchedMov, matchedMsi, mensualEquivalente };
+    });
+
+    const mensualTotal = enriched.reduce((s, x) => s + x.mensualEquivalente, 0);
+    const anualTotal = mensualTotal * 12;
+    const cubiertosCount = enriched.filter((x) => x.estado !== 'pendiente').length;
+    return { enriched, mensualTotal, anualTotal, cubiertosCount };
+  }, [recurringItems, data.movimientosContado, data.bolaDeNieve, currentMonthKey]);
+
+  const handleAddRecurring = () => {
+    const montoNum = parseFloat(recMonto);
+    const diaNum = Math.min(31, Math.max(1, parseInt(recDia, 10) || 15));
+    if (!recNombre.trim() || Number.isNaN(montoNum) || montoNum <= 0) return;
+    const catFound = (data.categorias || []).find((c) => c.categoria === recCategoria);
+    const nextItem: RecurringExpense = {
+      id: `rec-${Date.now()}`,
+      nombre: recNombre.trim(),
+      monto: montoNum,
+      diaCobro: diaNum,
+      tarjeta: recTarjeta,
+      categoria: recCategoria,
+      cajita: catFound?.cajita || 'Otros',
+      ambito: 'Personal',
+      frecuencia: recFrecuencia,
+      keywords: [recNombre.trim().toLowerCase().split(/\s+/)[0] || recNombre.trim().toLowerCase()],
+    };
+    setRecurringItems((prev) => {
+      const next = [...prev, nextItem];
+      saveRecurringList(next);
+      return next;
+    });
+    setRecNombre('');
+    setRecMonto('');
+    setShowAddRecurring(false);
+  };
+
+  const handleDeleteRecurring = (id: string) => {
+    setRecurringItems((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      saveRecurringList(next);
+      return next;
+    });
+  };
+
+  const handleRegisterRecurringNow = async (item: RecurringExpense) => {
+    setRegisteringRecId(item.id);
+    try {
+      await onRegisterRecurring({
+        ambito: item.ambito,
+        fecha: hoyLocalISO(),
+        tarjeta: item.tarjeta,
+        concepto: item.nombre,
+        categoria: item.categoria,
+        cajita: item.cajita,
+        monto: item.monto,
+        tipoPago: item.tarjeta === 'Efectivo / Débito' ? 'Efectivo' : 'Contado',
+        plazo: 1,
+        notas: `Pago fijo (${item.frecuencia}) registrado desde Radar de Fijos`,
+      });
+    } finally {
+      setRegisteringRecId(null);
+    }
+  };
 
   // --- TARJETAS: Semáforo de Apalancamiento ---
   const apalancamiento = useMemo(() => calcularApalancamiento(data.tarjetas || []), [data.tarjetas]);
@@ -435,6 +613,216 @@ export function MoreViews({
       )}
 
       {/* ============================================================
+          1B. RADAR DE SUSCRIPCIONES Y PAGOS FIJOS
+          ============================================================ */}
+      {activeSubTab === 'fijos' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <KpiCard
+              label="Total Fijo Mensual"
+              value={fmtMXN(recurringStats.mensualTotal)}
+              sub="Equivalente mensual (bimestral ÷ 2)"
+              accent="teal"
+            />
+            <KpiCard
+              label="Impacto Anual (12m)"
+              value={fmtMXN(recurringStats.anualTotal)}
+              sub={`${recurringStats.enriched.length} suscripciones / pagos fijos`}
+              accent="amber"
+            />
+            <KpiCard
+              label={`Estado ${currentMonthKey}`}
+              value={`${recurringStats.cubiertosCount} / ${recurringStats.enriched.length}`}
+              sub="Detectados pagados o en MSI"
+              accent={recurringStats.cubiertosCount === recurringStats.enriched.length ? 'emerald' : 'sky'}
+            />
+          </div>
+
+          <SectionCard
+            title="Radar de Suscripciones y Pagos Fijos"
+            subtitle={`Cruza automáticamente contra tus Tickets y MSI activos de ${currentMonthKey}. Toca «Registrar» para cargarlo en 1 toque.`}
+            right={
+              <button
+                type="button"
+                onClick={() => setShowAddRecurring((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 px-3 py-1.5 text-xs font-extrabold text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {showAddRecurring ? 'Cerrar' : 'Agregar fijo'}
+              </button>
+            }
+          >
+            {showAddRecurring && (
+              <div className="mb-4 rounded-2xl border border-teal-200 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-950/30 p-3.5 space-y-3">
+                <div className="text-xs font-extrabold text-teal-800 dark:text-teal-200">
+                  Nuevo pago fijo o suscripción (se guarda en este dispositivo)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Nombre</label>
+                    <input
+                      type="text"
+                      value={recNombre}
+                      onChange={(e) => setRecNombre(e.target.value)}
+                      placeholder="Ej. Spotify, Gimnasio, Luz CFE"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Monto ($ MXN)</label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      value={recMonto}
+                      onChange={(e) => setRecMonto(e.target.value)}
+                      placeholder="299"
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Día de cobro</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={recDia}
+                      onChange={(e) => setRecDia(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs tabular-nums text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Tarjeta / Método</label>
+                    <select
+                      value={recTarjeta}
+                      onChange={(e) => setRecTarjeta(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    >
+                      {[...(data.tarjetas || []).map((t) => t.nombre), 'Efectivo / Débito'].map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Categoría</label>
+                    <select
+                      value={recCategoria}
+                      onChange={(e) => setRecCategoria(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    >
+                      {(data.categorias || [])
+                        .filter((c) => c.ambito === 'Personal')
+                        .map((c) => (
+                          <option key={c.categoria} value={c.categoria}>
+                            {c.categoria}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">Frecuencia</label>
+                    <select
+                      value={recFrecuencia}
+                      onChange={(e) => setRecFrecuencia(e.target.value as 'Mensual' | 'Bimestral')}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-white"
+                    >
+                      <option value="Mensual">Mensual</option>
+                      <option value="Bimestral">Bimestral</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleAddRecurring}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 px-4 py-1.5 text-xs font-extrabold text-white cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Guardar en Radar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {recurringStats.enriched.map((item) => {
+                const isBusy = registeringRecId === item.id;
+                return (
+                  <div key={item.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-slate-900 dark:text-white">{item.nombre}</span>
+                        {item.estado === 'pagado' ? (
+                          <Badge variant="ok">Pagado {currentMonthKey}</Badge>
+                        ) : item.estado === 'msi' ? (
+                          <Badge variant="teal">Activo en MSI</Badge>
+                        ) : (
+                          <Badge variant="warn">Pendiente mes</Badge>
+                        )}
+                        <Badge variant="slate">{item.frecuencia}</Badge>
+                      </div>
+                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Día aprox. {item.diaCobro} · {item.tarjeta} · {item.categoria}
+                        {item.matchedMov && (
+                          <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                            {' '}
+                            · Registrado el {item.matchedMov.fecha} ({fmtMXN(item.matchedMov.monto)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right mr-1">
+                        <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                          {fmtMXN(item.monto)}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 tabular-nums">
+                          {fmtMXN(item.mensualEquivalente * 12)}/año
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRegisterRecurringNow(item)}
+                        title="Registrar este pago fijo hoy en Google Sheets"
+                        className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold transition cursor-pointer disabled:opacity-50 ${
+                          item.estado === 'pendiente'
+                            ? 'bg-teal-700 hover:bg-teal-600 text-white'
+                            : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-teal-500'
+                        }`}
+                      >
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                        {item.estado === 'pendiente' ? 'Registrar este mes' : 'Registrar otro'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRecurring(item.id)}
+                        title="Quitar de la lista de fijos"
+                        aria-label={`Eliminar ${item.nombre} de fijos`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {recurringStats.enriched.length === 0 && (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  No tienes pagos fijos configurados. Toca «Agregar fijo» para añadir suscripciones o servicios.
+                </div>
+              )}
+            </div>
+          </SectionCard>
+        </div>
+      )}
+
+      {/* ============================================================
           2. CONTADO
           ============================================================ */}
       {activeSubTab === 'contado' && (
@@ -447,7 +835,7 @@ export function MoreViews({
 
           <SectionCard
             title="Historial de Compras de Contado / Directas"
-            subtitle={`Mostrando ${contadoStats.filtered.length} de ${contadoStats.all.length} movimientos`}
+            subtitle={`Mostrando ${contadoStats.filtered.length} de ${contadoStats.all.length} movimientos · Toca el lápiz para corregir o eliminar`}
             right={
               <div className="relative w-full sm:w-64">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -470,7 +858,8 @@ export function MoreViews({
                     <th className="py-2 px-2 font-bold">Categoría</th>
                     <th className="py-2 px-2 font-bold">Tarjeta</th>
                     <th className="py-2 px-2 font-bold">Ámbito</th>
-                    <th className="py-2 pl-2 text-right font-bold">Monto</th>
+                    <th className="py-2 px-2 text-right font-bold">Monto</th>
+                    <th className="py-2 pl-2 text-right font-bold">Editar</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -483,8 +872,19 @@ export function MoreViews({
                       <td className="py-2 px-2">
                         <Badge variant={m.ambito === 'Negocio - SnackPaws' ? 'warn' : 'ok'}>{m.ambito}</Badge>
                       </td>
-                      <td className="py-2 pl-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-white">
+                      <td className="py-2 px-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-white">
                         {fmtMXN(m.monto)}
+                      </td>
+                      <td className="py-2 pl-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onEditTicket(m)}
+                          title="Editar o eliminar ticket"
+                          aria-label={`Editar ${m.concepto}`}
+                          className="inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 p-1.5 text-slate-500 hover:border-teal-500 hover:text-teal-700 dark:hover:text-teal-300 transition cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
                       </td>
                     </tr>
                   ))}

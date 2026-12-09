@@ -5,13 +5,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
+  Pencil,
   Receipt,
   SlidersHorizontal,
   TrendingDown,
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { DashboardData } from '../types/finance';
+import type { DashboardData, MovimientoContado } from '../types/finance';
 import {
   addDaysISO,
   DIA_CORTO,
@@ -25,12 +26,13 @@ import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
 
 interface DailyExpensesViewProps {
   data: DashboardData;
+  onEditTicket: (ticket: MovimientoContado) => void;
 }
 
 const CAP_STORAGE_KEY = 'cf_irvin_weekly_cap';
 const CAT_COLORS = ['#0f766e', '#0284c7', '#f59e0b', '#f97316', '#10b981', '#6366f1'];
 
-export function DailyExpensesView({ data }: DailyExpensesViewProps) {
+export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps) {
   const [ambito, setAmbito] = useState<'Todos' | 'Personal' | 'Negocio - SnackPaws'>('Todos');
   const [diaSelIdx, setDiaSelIdx] = useState<number | null>(null);
   const [weeklyCap, setWeeklyCap] = useState<number>(() => {
@@ -558,13 +560,24 @@ export function DailyExpensesView({ data }: DailyExpensesViewProps) {
                       <span className="text-teal-700 dark:text-teal-300 font-medium">{m.categoria}</span>
                     </div>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
-                      {fmtMXN(m.monto)}
+                  <div className="shrink-0 flex items-center gap-2">
+                    <div className="text-right">
+                      <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
+                        {fmtMXN(m.monto)}
+                      </div>
+                      {m.monto <= 250 && (
+                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">Hormiga</span>
+                      )}
                     </div>
-                    {m.monto <= 250 && (
-                      <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">Hormiga</span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onEditTicket(m)}
+                      title="Editar o eliminar ticket"
+                      aria-label={`Editar ${m.concepto}`}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 p-1.5 text-slate-400 hover:text-teal-700 dark:hover:text-teal-300 hover:border-teal-400 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               ))}
