@@ -18,6 +18,7 @@ import {
   DIA_CORTO,
   DIA_LARGO,
   fmtDiaCorto,
+  fmtFechaLargaEs,
   fmtMXN,
   getMondayISO,
   hoyLocalISO,
@@ -35,6 +36,7 @@ const CAT_COLORS = ['#0f766e', '#0284c7', '#f59e0b', '#f97316', '#10b981', '#636
 export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps) {
   const [ambito, setAmbito] = useState<'Todos' | 'Personal' | 'Negocio - SnackPaws'>('Todos');
   const [diaSelIdx, setDiaSelIdx] = useState<number | null>(null);
+  const [heatmapSelISO, setHeatmapSelISO] = useState<string | null>(null);
   const [weeklyCap, setWeeklyCap] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(CAP_STORAGE_KEY));
@@ -194,21 +196,30 @@ export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps
     const endISO = hoyLocalISO();
     const startISO = addDaysISO(endISO, -27);
     const byDate: Record<string, number> = {};
+    const itemsByDate: Record<string, MovimientoContado[]> = {};
     (data.movimientosContado || []).forEach((m) => {
       if (ambito !== 'Todos' && m.ambito !== ambito) return;
       if (m.fecha >= startISO && m.fecha <= endISO) {
         byDate[m.fecha] = (byDate[m.fecha] || 0) + (Number(m.monto) || 0);
+        if (!itemsByDate[m.fecha]) itemsByDate[m.fecha] = [];
+        itemsByDate[m.fecha].push(m);
       }
     });
     const days = Array.from({ length: 28 }, (_, i) => {
       const iso = addDaysISO(startISO, i);
       const total = Math.round((byDate[iso] || 0) * 100) / 100;
-      return { iso, total };
+      const items = itemsByDate[iso] || [];
+      return { iso, total, items };
     });
     const maxVal = Math.max(...days.map((d) => d.total), 1);
     const noSpendCount = days.filter((d) => d.total === 0).length;
     return { days, maxVal, noSpendCount };
   }, [data.movimientosContado, ambito]);
+
+  const selectedHeatmapDay = useMemo(
+    () => (heatmapSelISO ? heatmap28.days.find((d) => d.iso === heatmapSelISO) || null : null),
+    [heatmap28.days, heatmapSelISO]
+  );
 
   return (
     <div className="space-y-4">
@@ -589,7 +600,7 @@ export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps
       {/* Mapa de Calor Diario (últimos 28 días) */}
       <SectionCard
         title="Mapa de Calor Diario (Últimos 28 días)"
-        subtitle="Detecta patrones de gasto por día y celebra tus días sin gasto ($0)"
+        subtitle="Toca cualquier día para ver el desglose exacto de lo que consumiste"
         right={
           <Badge variant="ok" className="tabular-nums">
             {heatmap28.noSpendCount} días sin gasto ($0)
@@ -599,6 +610,7 @@ export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps
         <div className="grid grid-cols-7 gap-2">
           {heatmap28.days.map((d) => {
             const ratio = d.total > 0 ? d.total / heatmap28.maxVal : 0;
+            const isSelected = heatmapSelISO === d.iso;
             const bg =
               d.total === 0
                 ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
@@ -608,25 +620,139 @@ export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps
                 ? 'bg-amber-200/80 dark:bg-amber-900/50 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
                 : 'bg-orange-500/85 dark:bg-orange-600/80 border-orange-500 text-white';
             return (
-              <div
+              <button
                 key={d.iso}
-                title={`${d.iso}: ${fmtMXN(d.total)}`}
-                className={`rounded-xl border p-2 text-center transition hover:scale-[1.03] ${bg}`}
+                type="button"
+                onClick={() => setHeatmapSelISO(isSelected ? null : d.iso)}
+                title={`${d.iso}: ${fmtMXN(d.total)} (${d.items.length} movs)`}
+                aria-pressed={isSelected}
+                className={`rounded-xl border p-2 text-center transition cursor-pointer hover:scale-[1.03] focus:outline-none ${bg} ${
+                  isSelected
+                    ? 'ring-2 ring-sky-500 ring-offset-2 dark:ring-offset-slate-900 scale-[1.04] shadow-sm'
+                    : ''
+                }`}
               >
                 <div className="text-[10px] font-bold opacity-80">{fmtDiaCorto(d.iso)}</div>
                 <div className="mt-0.5 text-[11px] font-extrabold tabular-nums">
                   {d.total === 0 ? '$0' : `$${Math.round(d.total)}`}
                 </div>
-              </div>
+                {d.items.length > 0 && (
+                  <div className="text-[9px] font-semibold opacity-75 tabular-nums">
+                    {d.items.length} {d.items.length === 1 ? 'mov' : 'movs'}
+                  </div>
+                )}
+              </button>
             );
           })}
         </div>
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-3 text-[11px] text-slate-500">
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-emerald-200 dark:bg-emerald-900" />$0 (Sin gasto)</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-teal-300 dark:bg-teal-800" />Bajo</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-amber-300 dark:bg-amber-800" />Medio</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-orange-500" />Alto</span>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>
+            {selectedHeatmapDay
+              ? `Mostrando desglose de ${fmtFechaLargaEs(selectedHeatmapDay.iso)}`
+              : 'Tip: toca un cuadro para ver qué compraste ese día'}
+          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-emerald-200 dark:bg-emerald-900" />$0 (Sin gasto)</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-teal-300 dark:bg-teal-800" />Bajo</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-amber-300 dark:bg-amber-800" />Medio</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-xs bg-orange-500" />Alto</span>
+          </div>
         </div>
+
+        {/* Desglose interactivo del día seleccionado */}
+        {selectedHeatmapDay && (
+          <div className="mt-4 rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-slate-50/90 dark:bg-slate-950/60 p-3.5 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                  <span>Desglose del {fmtFechaLargaEs(selectedHeatmapDay.iso)}</span>
+                  <Badge variant={selectedHeatmapDay.total === 0 ? 'ok' : 'teal'} className="tabular-nums">
+                    {fmtMXN(selectedHeatmapDay.total)}
+                  </Badge>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {selectedHeatmapDay.items.length === 0
+                    ? 'Día sin gasto registrado'
+                    : `${selectedHeatmapDay.items.length} consumo(s) registrado(s)`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHeatmapSelISO(null)}
+                aria-label="Cerrar desglose del día"
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {selectedHeatmapDay.items.length === 0 ? (
+              <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 px-3 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                ¡Día sin gasto ($0)! No registraste consumos de contado este día.
+              </div>
+            ) : (
+              <>
+                {/* Resumen rápido por categoría de ese día */}
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(
+                    selectedHeatmapDay.items.reduce<Record<string, number>>((acc, item) => {
+                      const k = item.categoria || 'Otros';
+                      acc[k] = (acc[k] || 0) + (Number(item.monto) || 0);
+                      return acc;
+                    }, {})
+                  )
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([cat, val]) => (
+                      <span
+                        key={cat}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums"
+                      >
+                        <span>{cat}:</span>
+                        <strong className="text-teal-700 dark:text-teal-300">{fmtMXN(val)}</strong>
+                      </span>
+                    ))}
+                </div>
+
+                {/* Lista detallada de consumos */}
+                <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                  {selectedHeatmapDay.items.map((m) => (
+                    <div key={m.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{m.concepto}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{m.tarjeta}</span>
+                          <span>·</span>
+                          <span className="text-teal-700 dark:text-teal-300 font-medium">{m.categoria}</span>
+                          {m.ambito === 'Negocio - SnackPaws' && <Badge variant="warn">SnackPaws</Badge>}
+                        </div>
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        <div className="text-right">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white tabular-nums">
+                            {fmtMXN(m.monto)}
+                          </div>
+                          {m.monto <= 250 && (
+                            <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">Hormiga</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onEditTicket(m)}
+                          title="Editar o eliminar ticket"
+                          aria-label={`Editar ${m.concepto}`}
+                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 text-slate-400 hover:text-teal-700 dark:hover:text-teal-300 hover:border-teal-400 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </SectionCard>
     </div>
   );
