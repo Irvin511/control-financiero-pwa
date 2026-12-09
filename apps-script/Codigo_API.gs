@@ -1523,26 +1523,63 @@ function aplicarExtraccionEstadoCuenta(datos) {
   var fileName = String(datos.fileName || 'EstadoCuenta.pdf').trim();
   if (!tarjeta) return { ok: false, error: 'Falta el nombre de la tarjeta.' };
 
+  // Candado anti-duplicados: indexar movimientos existentes de esta tarjeta en Tickets
+  var tz = Session.getScriptTimeZone() || 'America/Mexico_City';
+  var existCounts = {};
+  var hojaTickets = ss.getSheetByName('Tickets');
+  if (hojaTickets && hojaTickets.getLastRow() >= 2) {
+    var rowsTk = hojaTickets.getDataRange().getValues();
+    for (var ex = 1; ex < rowsTk.length; ex++) {
+      var tarEx = String(rowsTk[ex][2] || '').trim();
+      if (tarEx !== tarjeta) continue;
+      var fRaw = rowsTk[ex][1];
+      var fIso = (fRaw instanceof Date)
+        ? Utilities.formatDate(fRaw, tz, 'yyyy-MM-dd')
+        : String(fRaw || '').trim().slice(0, 10);
+      var mEx = Math.round((parseFloat(String(rowsTk[ex][5] || '0').replace(/[$,\s]/g, '')) || 0) * 100) / 100;
+      if (fIso && mEx > 0) {
+        var keyEx = fIso + '|' + mEx.toFixed(2);
+        existCounts[keyEx] = (existCounts[keyEx] || 0) + 1;
+      }
+    }
+  }
+
   var ticketsImportados = 0;
+  var duplicadosOmitidos = 0;
+  var batchSeen = {};
   var ticketsLista = Array.isArray(datos.ticketsAImportar) ? datos.ticketsAImportar : [];
   for (var i = 0; i < ticketsLista.length; i++) {
     var tk = ticketsLista[i];
     if (!tk || !(Number(tk.monto) > 0)) continue;
+
+    var fechaTk = String(tk.fecha || '').trim().slice(0, 10);
+    var montoTk = Math.round((Number(tk.monto) || 0) * 100) / 100;
+    var keyTk = fechaTk + '|' + montoTk.toFixed(2);
+    batchSeen[keyTk] = (batchSeen[keyTk] || 0) + 1;
+
+    // Si ya existe la misma fecha + tarjeta + monto en Tickets, omitir automáticamente
+    if (fechaTk && batchSeen[keyTk] <= (existCounts[keyTk] || 0)) {
+      duplicadosOmitidos++;
+      continue;
+    }
+
     var resTk = registrarTicket({
       prefijo: 'TCK-PDF-',
       ambito: tk.ambito || 'Personal',
-      fecha: tk.fecha,
+      fecha: fechaTk || tk.fecha,
       tarjeta: tarjeta,
       concepto: tk.concepto,
       categoria: tk.categoria || 'Otros',
       cajita: tk.cajita || 'Otros',
-      monto: tk.monto,
+      monto: montoTk,
       tipoPago: 'Contado',
       plazo: 1,
       periodoCorte: periodoCorte || undefined,
       notas: 'Importado con Gemini desde ' + fileName
     });
-    if (resTk && resTk.ok) ticketsImportados++;
+    if (resTk && resTk.ok) {
+      ticketsImportados++;
+    }
   }
 
   var tarjetaActualizada = false;
@@ -1579,12 +1616,19 @@ function aplicarExtraccionEstadoCuenta(datos) {
     }
   }
 
+  var msg = 'Importados ' + ticketsImportados + ' movimiento(s) en Tickets';
+  if (duplicadosOmitidos > 0) {
+    msg += ' (' + duplicadosOmitidos + ' duplicado(s) omitidos automáticamente por el candado anti-duplicados)';
+  }
+  msg += tarjetaActualizada ? ' y actualizado corte en Tarjetas (fórmulas intactas).' : '.';
+
   return {
     ok: true,
     tarjeta: tarjeta,
     ticketsImportados: ticketsImportados,
+    duplicadosOmitidos: duplicadosOmitidos,
     tarjetaActualizada: tarjetaActualizada,
-    message: 'Importados ' + ticketsImportados + ' movimiento(s) en Tickets' + (tarjetaActualizada ? ' y actualizado corte en Tarjetas (fórmulas intactas).' : '.')
+    message: msg
   };
 }
 
