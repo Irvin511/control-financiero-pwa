@@ -4,6 +4,7 @@ import type {
   DashboardData,
   FinancialCoachResult,
   GeminiStatementAnalysis,
+  IdentifyStatementResult,
   IngresoPayload,
   OfflineQueueItem,
   PagoPayload,
@@ -301,7 +302,16 @@ export async function postUploadStatement(cfg: AppConfig, data: UploadStatementP
     size: number;
     periodo: string;
     tarjeta: string;
+    autoDetected?: boolean;
+    message?: string;
   }>(cfg, 'upload_statement', data);
+}
+
+export async function postIdentifyStatement(
+  cfg: AppConfig,
+  data: { fileId: string; periodo: string; renombrar?: boolean }
+): Promise<IdentifyStatementResult> {
+  return gasPost<IdentifyStatementResult>(cfg, 'identify_statement', data);
 }
 
 export async function postTagStatement(

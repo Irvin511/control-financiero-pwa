@@ -22,6 +22,7 @@ import type {
   ApplyStatementExtractPayload,
   DashboardData,
   GeminiStatementAnalysis,
+  IdentifyStatementResult,
   PagosPdfsSubTab,
   PrefillPago,
   RecordatorioPago,
@@ -53,7 +54,7 @@ interface PaymentsAndPdfsViewProps {
     tarjeta: string;
     file: File;
     onProgress: (pct: number) => void;
-  }) => Promise<{ ok: boolean; message: string; fileId?: string; viewUrl?: string }>;
+  }) => Promise<{ ok: boolean; message: string; fileId?: string; viewUrl?: string; tarjeta?: string }>;
   onAnalyzePdf: (payload: {
     fileId: string;
     tarjeta: string;
@@ -68,6 +69,11 @@ interface PaymentsAndPdfsViewProps {
     periodo: string;
     renombrar?: boolean;
   }) => Promise<{ ok: boolean; message: string }>;
+  onIdentifyPdf: (payload: {
+    fileId: string;
+    periodo: string;
+    renombrar?: boolean;
+  }) => Promise<IdentifyStatementResult>;
   onSendEmailReminder: (rec: RecordatorioPago) => Promise<{ ok: boolean; message: string }>;
 }
 
@@ -87,17 +93,20 @@ export function PaymentsAndPdfsView({
   onAnalyzePdf,
   onApplyStatementExtract,
   onTagPdf,
+  onIdentifyPdf,
   onSendEmailReminder,
 }: PaymentsAndPdfsViewProps) {
   const [subTab, setSubTab] = useState<PagosPdfsSubTab>('recordatorios');
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
   const [emailSendingCard, setEmailSendingCard] = useState<string | null>(null);
   const [taggingFileId, setTaggingFileId] = useState<string | null>(null);
+  const [identifyingFileId, setIdentifyingFileId] = useState<string | null>(null);
+  const [batchDetecting, setBatchDetecting] = useState<boolean>(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number; fileName: string } | null>(null);
+  const [batchSummary, setBatchSummary] = useState<string | null>(null);
 
   // --- Estado Upload PDF ---
-  const [selectedCardForUpload, setSelectedCardForUpload] = useState<string>(
-    data.tarjetas[0]?.nombre || ''
-  );
+  const [selectedCardForUpload, setSelectedCardForUpload] = useState<string>('AUTO');
   const [uploadPeriodo, setUploadPeriodo] = useState<string>(
     statements?.periodoActivo || periodoActualYYYYMM()
   );
@@ -301,7 +310,8 @@ export function PaymentsAndPdfsView({
         setSelectedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = '';
         if (autoAnalyzeGemini && res.fileId) {
-          void runGeminiAnalysis(res.fileId, selectedCardForUpload, per);
+          const detectedCard = res.tarjeta || (selectedCardForUpload !== 'AUTO' ? selectedCardForUpload : '');
+          void runGeminiAnalysis(res.fileId, detectedCard, per);
         }
       } else {
         setUploadError(res.message);
@@ -312,10 +322,72 @@ export function PaymentsAndPdfsView({
     }
   };
 
+  const handleIdentifySingle = async (fileId: string, periodo: string) => {
+    setIdentifyingFileId(fileId);
+    setBatchSummary(null);
+    setGeminiError(null);
+    try {
+      const res = await onIdentifyPdf({ fileId, periodo, renombrar: true });
+      if (res.ok && res.matched) {
+        setBatchSummary(res.message);
+        await onRefreshStatements(periodo);
+      } else {
+        setGeminiError(res.error || res.message || 'No se pudo identificar este PDF con Gemini.');
+      }
+    } finally {
+      setIdentifyingFileId(null);
+    }
+  };
+
+  const handleAutoDetectAllUnmatched = async (
+    periodo: string,
+    files: Array<{ id: string; name: string }>
+  ) => {
+    if (!files.length || batchDetecting) return;
+    setBatchDetecting(true);
+    setBatchSummary(null);
+    setGeminiError(null);
+    let okCount = 0;
+    let failCount = 0;
+    const errors: string[] = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setBatchProgress({ current: i + 1, total: files.length, fileName: f.name });
+        const res = await onIdentifyPdf({ fileId: f.id, periodo, renombrar: true });
+        if (res.ok && res.matched) {
+          okCount++;
+        } else {
+          failCount++;
+          if (res.error) errors.push(`${f.name}: ${res.error}`);
+        }
+      }
+      await onRefreshStatements(periodo);
+      setBatchSummary(
+        `Auto-detección terminada: ${okCount} de ${files.length} PDF(s) identificados, etiquetados y ordenados en Drive.` +
+          (failCount > 0 ? ` (${failCount} sin identificar)` : '')
+      );
+      if (errors.length > 0 && okCount === 0) {
+        setGeminiError(errors[0]);
+      }
+    } finally {
+      setBatchDetecting(false);
+      setBatchProgress(null);
+    }
+  };
+
   const activeFolderObj = useMemo(() => {
     if (!statements) return null;
     return statements.carpetas.find((c) => c.periodo === statements.periodoActivo) || null;
   }, [statements]);
+
+  const unmatchedFiles = useMemo(() => {
+    if (!activeFolderObj || !statements) return [];
+    const matchedIds = new Set(
+      statements.cobertura.map((c) => c.archivo?.id).filter((id): id is string => Boolean(id))
+    );
+    return activeFolderObj.archivos.filter((f) => !matchedIds.has(f.id));
+  }, [activeFolderObj, statements]);
 
   const semBadge = (rec: RecordatorioPago) => {
     if (rec.semaforo === 'vencido') {
@@ -659,6 +731,7 @@ export function PaymentsAndPdfsView({
                   onChange={(e) => setSelectedCardForUpload(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
                 >
+                  <option value="AUTO">✨ Detectar automáticamente con Gemini (recomendado)</option>
                   {data.tarjetas.map((t) => (
                     <option key={t.nombre} value={t.nombre}>
                       {t.nombre}
@@ -1129,8 +1202,63 @@ export function PaymentsAndPdfsView({
           {activeFolderObj && activeFolderObj.archivos.length > 0 && (
             <SectionCard
               title={`Archivos en carpeta ${activeFolderObj.periodo}`}
-              subtitle={`${activeFolderObj.archivos.length} PDF(s) en Drive · Asigna una tarjeta en 1 toque o pulsa Analizar para vincularlo al checklist`}
+              subtitle={`${activeFolderObj.archivos.length} PDF(s) en Drive · ${
+                unmatchedFiles.length > 0
+                  ? `${unmatchedFiles.length} sin identificar — usa Gemini en 1 toque para detectarlos y ordenarlos`
+                  : 'Todos los archivos tienen tarjeta asignada'
+              }`}
+              right={
+                unmatchedFiles.length > 0 ? (
+                  <button
+                    type="button"
+                    disabled={batchDetecting || Boolean(identifyingFileId)}
+                    onClick={() => void handleAutoDetectAllUnmatched(activeFolderObj.periodo, unmatchedFiles)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-teal-700 to-sky-600 hover:from-teal-600 hover:to-sky-500 disabled:opacity-50 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs cursor-pointer"
+                  >
+                    {batchDetecting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    {batchDetecting
+                      ? 'Detectando...'
+                      : `Auto-detectar ${unmatchedFiles.length} PDF(s) con Gemini`}
+                  </button>
+                ) : null
+              }
             >
+              {batchProgress && (
+                <div className="mb-3 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-teal-800 dark:text-teal-200">
+                    <span className="truncate pr-2">
+                      Leyendo {batchProgress.current} de {batchProgress.total}: {batchProgress.fileName}
+                    </span>
+                    <span className="tabular-nums shrink-0">
+                      {Math.round((batchProgress.current / Math.max(batchProgress.total, 1)) * 100)}%
+                    </span>
+                  </div>
+                  <ProgressBar
+                    pct={(batchProgress.current / Math.max(batchProgress.total, 1)) * 100}
+                    heightClass="h-2"
+                    colorClass="bg-teal-600"
+                  />
+                </div>
+              )}
+
+              {batchSummary && (
+                <div className="mb-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+                  <span>{batchSummary}</span>
+                  <button
+                    type="button"
+                    onClick={() => setBatchSummary(null)}
+                    className="text-emerald-600 hover:text-emerald-900 dark:hover:text-white cursor-pointer"
+                    aria-label="Cerrar aviso"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
                 {activeFolderObj.archivos.map((f) => {
                   const matchedEntry = statements?.cobertura.find((c) => c.archivo?.id === f.id);
@@ -1152,35 +1280,51 @@ export function PaymentsAndPdfsView({
                       </div>
                       <div className="shrink-0 flex flex-wrap items-center gap-1.5">
                         {!matchedEntry && (
-                          <select
-                            defaultValue=""
-                            disabled={taggingFileId === f.id}
-                            aria-label={`Asignar tarjeta a ${f.name}`}
-                            onChange={async (e) => {
-                              const cardVal = e.target.value;
-                              if (!cardVal) return;
-                              setTaggingFileId(f.id);
-                              try {
-                                await onTagPdf({
-                                  fileId: f.id,
-                                  tarjeta: cardVal,
-                                  periodo: activeFolderObj.periodo,
-                                });
-                              } finally {
-                                setTaggingFileId(null);
-                              }
-                            }}
-                            className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 focus:outline-none"
-                          >
-                            <option value="">
-                              {taggingFileId === f.id ? 'Vinculando...' : 'Asignar tarjeta...'}
-                            </option>
-                            {data.tarjetas.map((t) => (
-                              <option key={t.nombre} value={t.nombre} className="text-slate-900">
-                                {t.nombre}
+                          <>
+                            <button
+                              type="button"
+                              disabled={batchDetecting || identifyingFileId === f.id}
+                              onClick={() => void handleIdentifySingle(f.id, activeFolderObj.periodo)}
+                              title="Gemini lee este PDF, detecta de qué tarjeta es, lo etiqueta y ordena su nombre en Drive"
+                              className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-600 disabled:opacity-50 px-2.5 py-1 text-[11px] font-extrabold text-white cursor-pointer"
+                            >
+                              {identifyingFileId === f.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="h-3 w-3" />
+                              )}
+                              {identifyingFileId === f.id ? 'Detectando...' : 'Detectar'}
+                            </button>
+                            <select
+                              defaultValue=""
+                              disabled={taggingFileId === f.id || batchDetecting}
+                              aria-label={`Asignar tarjeta a ${f.name}`}
+                              onChange={async (e) => {
+                                const cardVal = e.target.value;
+                                if (!cardVal) return;
+                                setTaggingFileId(f.id);
+                                try {
+                                  await onTagPdf({
+                                    fileId: f.id,
+                                    tarjeta: cardVal,
+                                    periodo: activeFolderObj.periodo,
+                                  });
+                                } finally {
+                                  setTaggingFileId(null);
+                                }
+                              }}
+                              className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 focus:outline-none"
+                            >
+                              <option value="">
+                                {taggingFileId === f.id ? 'Vinculando...' : 'O elegir manual...'}
                               </option>
-                            ))}
-                          </select>
+                              {data.tarjetas.map((t) => (
+                                <option key={t.nombre} value={t.nombre} className="text-slate-900">
+                                  {t.nombre}
+                                </option>
+                              ))}
+                            </select>
+                          </>
                         )}
                         {matchedEntry &&
                           !f.name
@@ -1213,11 +1357,11 @@ export function PaymentsAndPdfsView({
                           )}
                         <button
                           type="button"
-                          disabled={analyzingFileId === f.id}
+                          disabled={analyzingFileId === f.id || batchDetecting}
                           onClick={() =>
                             void runGeminiAnalysis(f.id, matchedEntry?.tarjeta || '', activeFolderObj.periodo)
                           }
-                          title="Gemini detecta automáticamente la tarjeta y extrae los cargos de este PDF"
+                          title="Gemini extrae fechas de corte, pago exigible y todos los cargos de este PDF"
                           className="inline-flex items-center gap-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 px-2 py-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 cursor-pointer"
                         >
                           {analyzingFileId === f.id ? (

@@ -206,6 +206,24 @@ export interface GeminiStatementAnalysis {
   comprasMsi: GeminiExtractedMsi[];
 }
 
+export interface IdentifyStatementResult {
+  ok: boolean;
+  error?: string;
+  matched: boolean;
+  fileId: string;
+  oldName: string;
+  fileName: string;
+  renamed?: boolean;
+  tarjeta: string;
+  periodoCorte?: string;
+  fechaCorte?: string;
+  fechaLimitePago?: string;
+  pagoParaNoGenerarIntereses?: number;
+  bancoDetectado?: string;
+  modelo?: string;
+  message: string;
+}
+
 export interface ReceiptScanResult {
   ok: boolean;
   error?: string;

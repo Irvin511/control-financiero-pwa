@@ -294,6 +294,9 @@ function doPost(e) {
     if (action === 'tag_statement') {
       return jsonResponse_(vincularPdfATarjeta(data));
     }
+    if (action === 'identify_statement') {
+      return jsonResponse_(identificarEstadoCuentaGemini(data));
+    }
     if (action === 'analyze_statement') {
       return jsonResponse_(analizarEstadoDeCuentaConGemini(data));
     }
@@ -1166,17 +1169,18 @@ function asegurarCarpetaPeriodo(datos) {
 
 function subirEstadoDeCuenta(datos) {
   var periodo = String(datos.periodo || '').trim();
-  var tarjeta = String(datos.tarjeta || '').trim();
+  var tarjeta = String(datos.tarjeta || 'AUTO').trim();
   var mimeType = String(datos.mimeType || 'application/pdf').trim();
   var base64Data = String(datos.base64Data || '').trim();
+  var origFileName = String(datos.fileName || 'EstadoCuenta.pdf').trim();
 
   if (!/^\d{4}-\d{2}$/.test(periodo)) {
     return { ok: false, error: 'Periodo inválido. Debe tener formato YYYY-MM.' };
   }
   if (!tarjeta) {
-    return { ok: false, error: 'Selecciona la tarjeta correspondiente al estado de cuenta.' };
+    tarjeta = 'AUTO';
   }
-  if (mimeType !== 'application/pdf' && !/\.pdf$/i.test(String(datos.fileName || ''))) {
+  if (mimeType !== 'application/pdf' && !/\.pdf$/i.test(origFileName)) {
     return { ok: false, error: 'Solo se permiten archivos PDF.' };
   }
   if (!base64Data) {
@@ -1194,7 +1198,11 @@ function subirEstadoDeCuenta(datos) {
   }
 
   var folder = obtenerOCrearSubcarpeta_(periodo);
-  var baseName = sanitizarNombreArchivo_(tarjeta) + '_' + periodo;
+  var isAuto = tarjeta.toUpperCase() === 'AUTO';
+  var cleanOrig = origFileName.replace(/\.pdf$/i, '');
+  var baseName = isAuto
+    ? sanitizarNombreArchivo_(cleanOrig || ('Estado_Cuenta_' + periodo))
+    : (sanitizarNombreArchivo_(tarjeta) + '_' + periodo);
   var finalName = baseName + '.pdf';
 
   // NUNCA borrar ni sobrescribir: agregar sufijo incremental si ya existe
@@ -1207,6 +1215,43 @@ function subirEstadoDeCuenta(datos) {
   var blob = Utilities.newBlob(bytes, 'application/pdf', finalName);
   var created = folder.createFile(blob);
 
+  if (!isAuto) {
+    try {
+      created.setDescription('Tarjeta: ' + tarjeta);
+    } catch (e) {}
+    return {
+      ok: true,
+      fileId: created.getId(),
+      fileName: created.getName(),
+      viewUrl: created.getUrl(),
+      size: created.getSize(),
+      periodo: periodo,
+      tarjeta: tarjeta,
+      autoDetected: false
+    };
+  }
+
+  // Modo AUTO: usar Gemini para identificar la tarjeta, etiquetarla y renombrar limpio en Drive
+  var idRes = identificarEstadoCuentaGemini({
+    fileId: created.getId(),
+    periodo: periodo,
+    renombrar: true
+  });
+
+  if (idRes && idRes.ok && idRes.matched && idRes.tarjeta) {
+    return {
+      ok: true,
+      fileId: created.getId(),
+      fileName: idRes.fileName || created.getName(),
+      viewUrl: created.getUrl(),
+      size: created.getSize(),
+      periodo: periodo,
+      tarjeta: idRes.tarjeta,
+      autoDetected: true,
+      message: 'Subido y detectado automáticamente como ' + idRes.tarjeta + ' (' + (idRes.fileName || created.getName()) + ').'
+    };
+  }
+
   return {
     ok: true,
     fileId: created.getId(),
@@ -1214,7 +1259,141 @@ function subirEstadoDeCuenta(datos) {
     viewUrl: created.getUrl(),
     size: created.getSize(),
     periodo: periodo,
-    tarjeta: tarjeta
+    tarjeta: '',
+    autoDetected: false,
+    message: 'Subido a Drive como ' + created.getName() + '. No se pudo detectar la tarjeta automáticamente; puedes asignarla o reintentar con Gemini.'
+  };
+}
+
+function identificarEstadoCuentaGemini(datos) {
+  var apiKey = getGeminiApiKey_();
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: 'GEMINI_API_KEY no está configurada en Propiedades del script de Apps Script.'
+    };
+  }
+
+  var fileId = String((datos && datos.fileId) || '').trim();
+  var periodo = String((datos && datos.periodo) || '').trim();
+  var renombrar = (datos && datos.renombrar === false) ? false : true;
+  if (!fileId) return { ok: false, error: 'Falta fileId del PDF.' };
+
+  var file = DriveApp.getFileById(fileId);
+  var oldName = file.getName();
+  var bytes = file.getBlob().getBytes();
+  if (bytes.length > MAX_PDF_BYTES) {
+    return { ok: false, error: 'El PDF excede 15 MB para identificación automática con Gemini.' };
+  }
+
+  var base64Pdf = Utilities.base64Encode(bytes);
+  var tarjetasActivas = obtenerTarjetasActivas_();
+
+  var prompt = [
+    'Identifica a cuál de estas tarjetas de crédito mexicanas pertenece este estado de cuenta PDF.',
+    'Lista EXACTA de tarjetas válidas:',
+    tarjetasActivas.join(' | '),
+    '',
+    'Instrucciones:',
+    '1. Busca el banco/emisor (BBVA, Banamex, Costco, Volaris INVEX, Mercado Pago, Vexi Amex, RappiCard, Nu, Plata Card, HSBC Zero, HSBC Viva, F_Credit/Falabella, Openbank) y los últimos 4 dígitos del número de tarjeta o cuenta.',
+    '2. Devuelve EXACTAMENTE el nombre de la lista que corresponde, o "Desconocida" si no corresponde a ninguna.',
+    '3. Extrae también periodoCorte (YYYY-MM basado en fecha de corte), fechaCorte (dd-mmm-yyyy), fechaLimitePago (dd-mmm-yyyy) y pagoParaNoGenerarIntereses (número MXN).',
+    '4. Responde ÚNICAMENTE JSON válido sin markdown:',
+    '{"tarjeta":"","periodoCorte":"","fechaCorte":"","fechaLimitePago":"","pagoParaNoGenerarIntereses":0,"bancoDetectado":""}'
+  ].join('\n');
+
+  var reqBody = {
+    contents: [
+      {
+        parts: [
+          {
+            inline_data: {
+              mime_type: 'application/pdf',
+              data: base64Pdf
+            }
+          },
+          { text: prompt }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.0,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  var callRes = llamarGeminiConFallback_(apiKey, reqBody);
+  if (!callRes.ok) {
+    return {
+      ok: false,
+      error: 'Gemini API devolvió HTTP ' + callRes.code + ' (' + callRes.model + '): ' + String(callRes.text || '').slice(0, 260)
+    };
+  }
+
+  var parsedApi = JSON.parse(callRes.text);
+  var modeloUsado = callRes.model || GEMINI_MODEL;
+  var txt = '';
+  if (parsedApi.candidates && parsedApi.candidates[0] && parsedApi.candidates[0].content && parsedApi.candidates[0].content.parts) {
+    txt = String(parsedApi.candidates[0].content.parts[0].text || '').trim();
+  }
+  if (!txt) {
+    return { ok: false, error: 'Gemini no devolvió respuesta para ' + oldName };
+  }
+
+  txt = txt.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  var res = JSON.parse(txt);
+  var rawCard = String(res.tarjeta || '').trim();
+
+  // Resolver coincidencia exacta o por dígitos / texto
+  var tarjetaMatch = '';
+  if (tarjetasActivas.indexOf(rawCard) !== -1) {
+    tarjetaMatch = rawCard;
+  } else if (rawCard && rawCard.toLowerCase() !== 'desconocida') {
+    var probe = rawCard + ' ' + String(res.bancoDetectado || '');
+    for (var i = 0; i < tarjetasActivas.length; i++) {
+      if (archivoCorrespondeATarjeta_(probe, tarjetasActivas[i])) {
+        tarjetaMatch = tarjetasActivas[i];
+        break;
+      }
+    }
+  }
+
+  var periodoFinal = /^\d{4}-\d{2}$/.test(periodo)
+    ? periodo
+    : (/^\d{4}-\d{2}$/.test(String(res.periodoCorte || '')) ? String(res.periodoCorte) : '');
+
+  var finalName = oldName;
+  var renamed = false;
+  if (tarjetaMatch) {
+    var tagRes = vincularPdfATarjeta({
+      fileId: fileId,
+      tarjeta: tarjetaMatch,
+      renombrar: renombrar,
+      periodo: periodoFinal
+    });
+    if (tagRes && tagRes.ok) {
+      finalName = tagRes.fileName || oldName;
+      renamed = Boolean(tagRes.renamed);
+    }
+  }
+
+  return {
+    ok: true,
+    matched: Boolean(tarjetaMatch),
+    fileId: fileId,
+    oldName: oldName,
+    fileName: finalName,
+    renamed: renamed,
+    tarjeta: tarjetaMatch,
+    periodoCorte: String(res.periodoCorte || periodoFinal || '').trim(),
+    fechaCorte: String(res.fechaCorte || '').trim(),
+    fechaLimitePago: String(res.fechaLimitePago || '').trim(),
+    pagoParaNoGenerarIntereses: Math.round((Number(res.pagoParaNoGenerarIntereses) || 0) * 100) / 100,
+    bancoDetectado: String(res.bancoDetectado || '').trim(),
+    modelo: modeloUsado,
+    message: tarjetaMatch
+      ? 'Identificado como ' + tarjetaMatch + (renamed ? ' y ordenado como ' + finalName : '') + '.'
+      : 'No se pudo identificar a cuál de tus 13 tarjetas corresponde ' + oldName + '.'
   };
 }
 

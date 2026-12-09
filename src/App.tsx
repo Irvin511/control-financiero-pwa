@@ -22,6 +22,7 @@ import type {
   DashboardData,
   FinancialCoachResult,
   GeminiStatementAnalysis,
+  IdentifyStatementResult,
   IngresoPayload,
   MainNavTab,
   MoreSubTab,
@@ -54,6 +55,7 @@ import {
   postEmailReminder,
   postEnsurePeriodFolder,
   postFinancialCoach,
+  postIdentifyStatement,
   postIngreso,
   postPagoTDC,
   postTagStatement,
@@ -585,13 +587,15 @@ export default function App() {
       tarjeta: string;
       file: File;
       onProgress: (pct: number) => void;
-    }): Promise<{ ok: boolean; message: string; fileId?: string; viewUrl?: string }> => {
+    }): Promise<{ ok: boolean; message: string; fileId?: string; viewUrl?: string; tarjeta?: string }> => {
       onProgress(25);
       const base64Data = await fileToBase64(file);
       onProgress(55);
 
       if (config.demoMode) {
-        const cleanName = `${tarjeta.replace(/[^a-zA-Z0-9]+/g, '_')}_${periodo}.pdf`;
+        const resolvedCard =
+          tarjeta === 'AUTO' ? (data.tarjetas[0]?.nombre || 'Volaris INVEX 0 (7074)') : tarjeta;
+        const cleanName = `${resolvedCard.replace(/[^a-zA-Z0-9]+/g, '_')}_${periodo}.pdf`;
         const demoFileId = `demo-up-${Date.now()}`;
         onProgress(95);
         setStatements((prev) => {
@@ -619,7 +623,7 @@ export default function App() {
           folder.totalArchivos = folder.archivos.length;
           next.periodoActivo = periodo;
           next.cobertura = next.cobertura.map((c) =>
-            c.tarjeta === tarjeta ? { ...c, cubierto: true, archivo: newFile } : c
+            c.tarjeta === resolvedCard ? { ...c, cubierto: true, archivo: newFile } : c
           );
           const cub = next.cobertura.filter((c) => c.cubierto).length;
           next.resumenCobertura = {
@@ -629,9 +633,12 @@ export default function App() {
           };
           return next;
         });
-        const msg = `Simulado en Modo Demo: ${cleanName} agregado a ${periodo}.`;
+        const msg =
+          tarjeta === 'AUTO'
+            ? `Simulado en Modo Demo: auto-detectado como ${resolvedCard} (${cleanName}).`
+            : `Simulado en Modo Demo: ${cleanName} agregado a ${periodo}.`;
         showToast('ok', msg);
-        return { ok: true, message: msg, fileId: demoFileId };
+        return { ok: true, message: msg, fileId: demoFileId, tarjeta: resolvedCard };
       }
 
       try {
@@ -645,16 +652,69 @@ export default function App() {
         });
         onProgress(95);
         await syncStatements(periodo);
-        const msg = `Subido a Drive: ${res.fileName} en Estados de Cuenta / ${res.periodo}.`;
+        const msg =
+          res.message ||
+          `Subido a Drive: ${res.fileName} en Estados de Cuenta / ${res.periodo}.`;
         showToast('ok', msg);
-        return { ok: true, message: msg, fileId: res.fileId, viewUrl: res.viewUrl };
+        return {
+          ok: true,
+          message: msg,
+          fileId: res.fileId,
+          viewUrl: res.viewUrl,
+          tarjeta: res.tarjeta || (tarjeta !== 'AUTO' ? tarjeta : ''),
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al subir PDF a Drive.';
         showToast('err', msg);
         return { ok: false, message: msg };
       }
     },
-    [config, showToast, syncStatements]
+    [config, data.tarjetas, showToast, syncStatements]
+  );
+
+  const handleIdentifyPdf = useCallback(
+    async ({
+      fileId,
+      periodo,
+      renombrar = true,
+    }: {
+      fileId: string;
+      periodo: string;
+      renombrar?: boolean;
+    }): Promise<IdentifyStatementResult> => {
+      if (config.demoMode) {
+        const fallbackCard = data.tarjetas[0]?.nombre || 'Plata Card (6898)';
+        const cleanName = `${fallbackCard.replace(/[^a-zA-Z0-9]+/g, '_')}_${periodo}.pdf`;
+        return {
+          ok: true,
+          matched: true,
+          fileId,
+          oldName: 'Estado de Cuenta.pdf',
+          fileName: cleanName,
+          renamed: renombrar,
+          tarjeta: fallbackCard,
+          periodoCorte: periodo,
+          message: `Demo: identificado como ${fallbackCard} y ordenado como ${cleanName}.`,
+        };
+      }
+
+      try {
+        return await postIdentifyStatement(config, { fileId, periodo, renombrar });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al identificar PDF con Gemini.';
+        return {
+          ok: false,
+          error: msg,
+          matched: false,
+          fileId,
+          oldName: '',
+          fileName: '',
+          tarjeta: '',
+          message: msg,
+        };
+      }
+    },
+    [config, data.tarjetas]
   );
 
   const handleAnalyzePdf = useCallback(
@@ -1290,6 +1350,7 @@ export default function App() {
             onAnalyzePdf={handleAnalyzePdf}
             onApplyStatementExtract={handleApplyStatementExtract}
             onTagPdf={handleTagPdf}
+            onIdentifyPdf={handleIdentifyPdf}
             onSendEmailReminder={handleSendEmailReminder}
           />
         )}
