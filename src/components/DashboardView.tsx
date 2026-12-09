@@ -666,6 +666,158 @@ export function DashboardView({ data, recordatorios, onGoToReminders, onQuickPay
         </div>
       </SectionCard>
 
+      {/* Dinero en Banco vs. Cuotas MSI (12 Meses) + Banco y Patrimonio vs. Deudas Totales */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <SectionCard
+          title="Dinero en Banco vs. Cuotas MSI (12 Meses)"
+          subtitle={`Línea azul = tu disponible real en banco (${fmtMXN(metrics.dispBanco)}) frente a cada mensualidad MSI`}
+          right={
+            <Badge variant={metrics.dispBanco >= (msiSeries[0]?.monto || 0) ? 'ok' : 'warn'} className="tabular-nums">
+              Banco: {fmtMXN(metrics.dispBanco)}
+            </Badge>
+          }
+        >
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={msiSeries} margin={{ top: 16, right: 12, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.22)" vertical={false} />
+                <XAxis dataKey="mes" tick={{ fontSize: 11, fill: '#64748b' }} axisLine={false} tickLine={false} />
+                <YAxis
+                  tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`}
+                  tick={{ fontSize: 11, fill: '#64748b' }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={42}
+                  domain={[0, (dataMax: number) => Math.max(dataMax, Math.max(0, metrics.dispBanco)) * 1.1]}
+                />
+                <Tooltip
+                  formatter={(val) => [fmtMXN(Number(val)), 'Cuota MSI']}
+                  labelFormatter={(lbl) => `Periodo 20${lbl}`}
+                  contentStyle={{
+                    borderRadius: 12,
+                    border: '1px solid rgba(148,163,184,0.3)',
+                    fontSize: 12,
+                  }}
+                />
+                <ReferenceLine
+                  y={Math.max(0, metrics.dispBanco)}
+                  stroke="#0284c7"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  label={{
+                    value: `Banco ${fmtCompactMXN(metrics.dispBanco)}`,
+                    position: 'insideTopRight',
+                    fill: '#0284c7',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                  }}
+                />
+                <Bar dataKey="monto" radius={[5, 5, 0, 0]} maxBarSize={28}>
+                  {msiSeries.map((entry) => (
+                    <Cell
+                      key={`bm-${entry.periodo}`}
+                      fill={entry.monto > metrics.dispBanco ? '#f97316' : '#10b981'}
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {/* Tabla detallada Banco vs. Cuotas MSI */}
+          <div className="mt-3 overflow-x-auto max-h-56 overflow-y-auto border border-slate-200/80 dark:border-slate-800 rounded-xl">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800/90">
+                <tr className="border-b border-slate-200 dark:border-slate-700 text-left text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <th className="py-2 px-3 font-bold">Mes</th>
+                  <th className="py-2 px-2 text-right font-bold">Cuota MSI</th>
+                  <th className="py-2 px-2 text-right font-bold">Diferencia vs. Banco</th>
+                  <th className="py-2 px-3 text-right font-bold">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {msiSeries.map((m) => {
+                  const diff = metrics.dispBanco - m.monto;
+                  const cubierto = diff >= 0;
+                  return (
+                    <tr key={`tbl-${m.periodo}`}>
+                      <td className="py-1.5 px-3 font-bold text-slate-800 dark:text-slate-100 tabular-nums">
+                        {m.periodo}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {fmtMXN(m.monto)}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-right font-bold tabular-nums ${
+                          cubierto ? 'text-emerald-700 dark:text-emerald-300' : 'text-orange-600 dark:text-orange-400'
+                        }`}
+                      >
+                        {cubierto ? `+${fmtMXN(diff)}` : fmtMXN(diff)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right">
+                        <Badge variant={cubierto ? 'ok' : 'warn'}>
+                          {cubierto ? 'Cubierto' : 'Con nómina'}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </SectionCard>
+
+        <SectionCard
+          title="Banco y Patrimonio vs. Deudas Totales"
+          subtitle="Comparativo directo entre tu liquidez/respaldo y tus pasivos consolidados"
+        >
+          {(() => {
+            const compRows = [
+              { label: 'Disponible Real en Banco', val: Math.max(0, metrics.dispBanco), color: 'bg-sky-600' },
+              { label: 'Futuro y Protección (PPR + Finsus)', val: Number(data.kpis?.futuroProteccion) || 0, color: 'bg-emerald-500' },
+              { label: 'Saldo Sí Vale (Vales)', val: Number(data.kpis?.saldoSiVale) || 0, color: 'bg-teal-600' },
+              { label: 'Pago Exigible al Corte (Contado)', val: metrics.pagoCorteTot, color: 'bg-amber-500' },
+              { label: 'Deuda Total Consolidada TDC', val: metrics.totalDeuda, color: 'bg-orange-500' },
+            ];
+            const maxComp = Math.max(...compRows.map((r) => r.val), 1);
+            const respaldoTotal =
+              Math.max(0, metrics.dispBanco) +
+              (Number(data.kpis?.futuroProteccion) || 0) +
+              (Number(data.kpis?.saldoSiVale) || 0);
+            const coberturaGlobal = metrics.totalDeuda > 0 ? (respaldoTotal / metrics.totalDeuda) * 100 : 100;
+
+            return (
+              <div className="space-y-3.5">
+                {compRows.map((row) => (
+                  <div key={row.label}>
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">{row.label}</span>
+                      <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
+                        {fmtMXN(row.val)}
+                      </span>
+                    </div>
+                    <ProgressBar pct={(row.val / maxComp) * 100} heightClass="h-2.5" colorClass={row.color} />
+                  </div>
+                ))}
+
+                <div className="mt-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 p-3.5 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700 dark:text-slate-200">Activos totales (Banco + Patrimonio + Vales)</span>
+                    <span className="font-extrabold text-teal-700 dark:text-teal-300 tabular-nums">
+                      {fmtMXN(respaldoTotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                    <span>Cobertura de activos sobre deuda total</span>
+                    <strong className="tabular-nums text-slate-900 dark:text-white">{coberturaGlobal.toFixed(1)}%</strong>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </SectionCard>
+      </div>
+
       {/* Deuda Total Apilada por Tarjeta (3 segmentos) + Foto Mensual de Baja de Deuda */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard
