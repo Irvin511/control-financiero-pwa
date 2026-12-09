@@ -285,6 +285,9 @@ function doPost(e) {
     if (action === 'upload_statement') {
       return jsonResponse_(subirEstadoDeCuenta(data));
     }
+    if (action === 'tag_statement') {
+      return jsonResponse_(vincularPdfATarjeta(data));
+    }
     if (action === 'analyze_statement') {
       return jsonResponse_(analizarEstadoDeCuentaConGemini(data));
     }
@@ -931,9 +934,12 @@ function listarEstadosDeCuenta(periodoSolicitado) {
       var mime = file.getMimeType();
       var name = file.getName();
       if (mime === 'application/pdf' || /\.pdf$/i.test(name)) {
+        var desc = '';
+        try { desc = String(file.getDescription() || '').trim(); } catch (e) {}
         archivos.push({
           id: file.getId(),
           name: name,
+          description: desc,
           url: file.getUrl(),
           size: file.getSize(),
           mimeType: mime,
@@ -978,7 +984,8 @@ function listarEstadosDeCuenta(periodoSolicitado) {
     var tName = tarjetasActivas[t];
     var matchedFile = null;
     for (var a = 0; a < archivosPeriodo.length; a++) {
-      if (archivoCorrespondeATarjeta_(archivosPeriodo[a].name, tName)) {
+      var candidateText = archivosPeriodo[a].name + ' ' + (archivosPeriodo[a].description || '');
+      if (archivoCorrespondeATarjeta_(candidateText, tName)) {
         matchedFile = archivosPeriodo[a];
         break;
       }
@@ -1003,6 +1010,23 @@ function listarEstadosDeCuenta(periodoSolicitado) {
       cubiertas: cubiertas,
       faltantes: Math.max(0, tarjetasActivas.length - cubiertas)
     }
+  };
+}
+
+function vincularPdfATarjeta(datos) {
+  var fileId = String((datos && datos.fileId) || '').trim();
+  var tarjeta = String((datos && datos.tarjeta) || '').trim();
+  if (!fileId || !tarjeta) {
+    return { ok: false, error: 'Falta fileId o tarjeta para vincular el PDF.' };
+  }
+  var file = DriveApp.getFileById(fileId);
+  file.setDescription('Tarjeta: ' + tarjeta);
+  return {
+    ok: true,
+    fileId: fileId,
+    fileName: file.getName(),
+    tarjeta: tarjeta,
+    message: 'PDF vinculado a ' + tarjeta + ' (sin modificar ni borrar el archivo).'
   };
 }
 
@@ -1222,6 +1246,13 @@ function analizarEstadoDeCuentaConGemini(datos) {
   var tarjetaFinal = tarjetaSugerida || extracted.tarjetaDetectada || '';
   if (tarjetasActivas.indexOf(tarjetaFinal) === -1 && extracted.tarjetaDetectada && tarjetasActivas.indexOf(extracted.tarjetaDetectada) !== -1) {
     tarjetaFinal = extracted.tarjetaDetectada;
+  }
+
+  // Etiquetar automáticamente en Drive (solo metadato description, sin renombrar ni borrar)
+  if (tarjetaFinal && tarjetasActivas.indexOf(tarjetaFinal) !== -1) {
+    try {
+      file.setDescription('Tarjeta: ' + tarjetaFinal);
+    } catch (e) {}
   }
 
   var firmasExistentes = obtenerFirmasTicketsExistentes_(tarjetaFinal);

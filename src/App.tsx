@@ -50,6 +50,7 @@ import {
   postEnsurePeriodFolder,
   postIngreso,
   postPagoTDC,
+  postTagStatement,
   postTicket,
   postUploadStatement,
   saveCachedDashboard,
@@ -722,6 +723,8 @@ export default function App() {
 
       try {
         const res = await postAnalyzeStatement(config, { fileId, tarjeta, periodo });
+        // Refrescar checklist en segundo plano porque Gemini etiquetó la tarjeta detectada en Drive
+        void syncStatements(periodo);
         return { ok: true, analysis: res };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al analizar PDF con Gemini.';
@@ -729,7 +732,54 @@ export default function App() {
         return { ok: false, error: msg };
       }
     },
-    [config, data.tarjetas, showToast]
+    [config, data.tarjetas, showToast, syncStatements]
+  );
+
+  const handleTagPdf = useCallback(
+    async ({
+      fileId,
+      tarjeta,
+      periodo,
+    }: {
+      fileId: string;
+      tarjeta: string;
+      periodo: string;
+    }): Promise<{ ok: boolean; message: string }> => {
+      if (config.demoMode) {
+        setStatements((prev) => {
+          if (!prev) return prev;
+          const next = structuredClone(prev);
+          const folder = next.carpetas.find((c) => c.periodo === periodo);
+          const fileObj = folder?.archivos.find((f) => f.id === fileId) || null;
+          if (!fileObj) return prev;
+          next.cobertura = next.cobertura.map((c) =>
+            c.tarjeta === tarjeta ? { ...c, cubierto: true, archivo: fileObj } : c
+          );
+          const cub = next.cobertura.filter((c) => c.cubierto).length;
+          next.resumenCobertura = {
+            totalTarjetas: next.cobertura.length,
+            cubiertas: cub,
+            faltantes: Math.max(0, next.cobertura.length - cub),
+          };
+          return next;
+        });
+        const msg = `Simulado en Modo Demo: PDF vinculado a ${tarjeta}.`;
+        showToast('ok', msg);
+        return { ok: true, message: msg };
+      }
+
+      try {
+        const res = await postTagStatement(config, { fileId, tarjeta });
+        await syncStatements(periodo);
+        showToast('ok', res.message);
+        return { ok: true, message: res.message };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo vincular el PDF a la tarjeta.';
+        showToast('err', msg);
+        return { ok: false, message: msg };
+      }
+    },
+    [config, showToast, syncStatements]
   );
 
   const handleApplyStatementExtract = useCallback(
@@ -1068,6 +1118,7 @@ export default function App() {
             onUploadPdf={handleUploadPdf}
             onAnalyzePdf={handleAnalyzePdf}
             onApplyStatementExtract={handleApplyStatementExtract}
+            onTagPdf={handleTagPdf}
             onSendEmailReminder={handleSendEmailReminder}
           />
         )}

@@ -254,6 +254,17 @@ export async function postUploadStatement(cfg: AppConfig, data: UploadStatementP
   }>(cfg, 'upload_statement', data);
 }
 
+export async function postTagStatement(
+  cfg: AppConfig,
+  data: { fileId: string; tarjeta: string }
+) {
+  return gasPost<{ ok: boolean; fileId: string; fileName: string; tarjeta: string; message: string }>(
+    cfg,
+    'tag_statement',
+    data
+  );
+}
+
 export async function postAnalyzeStatement(
   cfg: AppConfig,
   data: { fileId: string; tarjeta: string; periodo: string }

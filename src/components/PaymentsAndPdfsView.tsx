@@ -62,6 +62,11 @@ interface PaymentsAndPdfsViewProps {
   onApplyStatementExtract: (
     payload: ApplyStatementExtractPayload
   ) => Promise<{ ok: boolean; message: string }>;
+  onTagPdf: (payload: {
+    fileId: string;
+    tarjeta: string;
+    periodo: string;
+  }) => Promise<{ ok: boolean; message: string }>;
   onSendEmailReminder: (rec: RecordatorioPago) => Promise<{ ok: boolean; message: string }>;
 }
 
@@ -80,11 +85,13 @@ export function PaymentsAndPdfsView({
   onUploadPdf,
   onAnalyzePdf,
   onApplyStatementExtract,
+  onTagPdf,
   onSendEmailReminder,
 }: PaymentsAndPdfsViewProps) {
   const [subTab, setSubTab] = useState<PagosPdfsSubTab>('recordatorios');
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
   const [emailSendingCard, setEmailSendingCard] = useState<string | null>(null);
+  const [taggingFileId, setTaggingFileId] = useState<string | null>(null);
 
   // --- Estado Upload PDF ---
   const [selectedCardForUpload, setSelectedCardForUpload] = useState<string>(
@@ -1032,6 +1039,12 @@ export function PaymentsAndPdfsView({
                 </Badge>
               }
             >
+              {activeFolderObj && activeFolderObj.totalArchivos > statements.resumenCobertura.cubiertas && (
+                <div className="mb-3 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 p-3 text-xs text-sky-900 dark:text-sky-200">
+                  <strong>Tienes {activeFolderObj.totalArchivos} PDF(s) ya cargados en Drive ({statements.periodoActivo})</strong> cuyos nombres de banco no incluyen el nombre de la tarjeta (por eso aún no se marcan en verde arriba). Baja a <strong>«Archivos en carpeta {statements.periodoActivo}»</strong> y elige la tarjeta en 1 toque o pulsa <strong>✨ Analizar</strong> para que Gemini la detecte sola.
+                </div>
+              )}
+
               <div className="mb-3">
                 <ProgressBar
                   pct={
@@ -1115,48 +1128,87 @@ export function PaymentsAndPdfsView({
           {activeFolderObj && activeFolderObj.archivos.length > 0 && (
             <SectionCard
               title={`Archivos en carpeta ${activeFolderObj.periodo}`}
-              subtitle={`${activeFolderObj.archivos.length} PDF(s) en Drive · También aparecen aquí los que subas directo desde Google Drive`}
+              subtitle={`${activeFolderObj.archivos.length} PDF(s) en Drive · Asigna una tarjeta en 1 toque o pulsa Analizar para vincularlo al checklist`}
             >
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
-                {activeFolderObj.archivos.map((f) => (
-                  <div key={f.id} className="py-2.5 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FileText className="h-4 w-4 text-red-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{f.name}</div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
-                          {fmtFileSize(f.size)} · {f.updated.slice(0, 10)}
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+                {activeFolderObj.archivos.map((f) => {
+                  const matchedEntry = statements?.cobertura.find((c) => c.archivo?.id === f.id);
+                  return (
+                    <div key={f.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileText className="h-4 w-4 text-red-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{f.name}</div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
+                            <span>{fmtFileSize(f.size)} · {f.updated.slice(0, 10)}</span>
+                            {matchedEntry ? (
+                              <Badge variant="ok">{matchedEntry.tarjeta}</Badge>
+                            ) : (
+                              <Badge variant="warn">Sin tarjeta asignada</Badge>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={analyzingFileId === f.id}
-                        onClick={() =>
-                          void runGeminiAnalysis(f.id, '', activeFolderObj.periodo)
-                        }
-                        title="Gemini detecta automáticamente la tarjeta y extrae los cargos de este PDF"
-                        className="inline-flex items-center gap-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 px-2 py-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 cursor-pointer"
-                      >
-                        {analyzingFileId === f.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3 w-3" />
+                      <div className="shrink-0 flex flex-wrap items-center gap-1.5">
+                        {!matchedEntry && (
+                          <select
+                            defaultValue=""
+                            disabled={taggingFileId === f.id}
+                            aria-label={`Asignar tarjeta a ${f.name}`}
+                            onChange={async (e) => {
+                              const cardVal = e.target.value;
+                              if (!cardVal) return;
+                              setTaggingFileId(f.id);
+                              try {
+                                await onTagPdf({
+                                  fileId: f.id,
+                                  tarjeta: cardVal,
+                                  periodo: activeFolderObj.periodo,
+                                });
+                              } finally {
+                                setTaggingFileId(null);
+                              }
+                            }}
+                            className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 text-[11px] font-bold text-amber-900 dark:text-amber-200 focus:outline-none"
+                          >
+                            <option value="">
+                              {taggingFileId === f.id ? 'Vinculando...' : 'Asignar tarjeta...'}
+                            </option>
+                            {data.tarjetas.map((t) => (
+                              <option key={t.nombre} value={t.nombre} className="text-slate-900">
+                                {t.nombre}
+                              </option>
+                            ))}
+                          </select>
                         )}
-                        Analizar
-                      </button>
-                      <a
-                        href={f.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                      >
-                        Ver <ExternalLink className="h-3 w-3" />
-                      </a>
+                        <button
+                          type="button"
+                          disabled={analyzingFileId === f.id}
+                          onClick={() =>
+                            void runGeminiAnalysis(f.id, matchedEntry?.tarjeta || '', activeFolderObj.periodo)
+                          }
+                          title="Gemini detecta automáticamente la tarjeta y extrae los cargos de este PDF"
+                          className="inline-flex items-center gap-1 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 px-2 py-1 text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 cursor-pointer"
+                        >
+                          {analyzingFileId === f.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3 w-3" />
+                          )}
+                          Analizar
+                        </button>
+                        <a
+                          href={f.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          Ver <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </SectionCard>
           )}
