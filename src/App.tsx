@@ -34,6 +34,7 @@ import type {
   RecordatorioPago,
   RegisterSubTab,
   StatementsResponse,
+  SyncGoogleTasksResult,
   TicketPayload,
   UpdateTicketPayload,
 } from './types/finance';
@@ -58,6 +59,7 @@ import {
   postIdentifyStatement,
   postIngreso,
   postPagoTDC,
+  postSyncGoogleTasks,
   postTagStatement,
   postTicket,
   postUpdateTicket,
@@ -1087,6 +1089,40 @@ export default function App() {
     [config, showToast]
   );
 
+  const handleSyncGoogleTasks = useCallback(
+    async (tarjeta?: string): Promise<SyncGoogleTasksResult> => {
+      if (config.demoMode) {
+        const count = tarjeta ? 1 : recordatorios.length;
+        const msg = `Simulado en Modo Demo: ${count} tarea(s) programadas en Google Tasks (5 días antes con tarjeta, monto y fecha límite).`;
+        showToast('ok', msg);
+        return {
+          ok: true,
+          creadas: count,
+          actualizadas: 0,
+          totalPendientes: count,
+          message: msg,
+        };
+      }
+      try {
+        const res = await postSyncGoogleTasks(config, { tarjeta, diasAntes: 5 });
+        showToast('ok', res.message);
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo sincronizar con Google Tasks.';
+        showToast('err', msg);
+        return {
+          ok: false,
+          error: msg,
+          creadas: 0,
+          actualizadas: 0,
+          totalPendientes: 0,
+          message: msg,
+        };
+      }
+    },
+    [config, recordatorios.length, showToast]
+  );
+
   if (needsSetup) {
     return (
       <SetupWizard
@@ -1352,6 +1388,7 @@ export default function App() {
             onTagPdf={handleTagPdf}
             onIdentifyPdf={handleIdentifyPdf}
             onSendEmailReminder={handleSendEmailReminder}
+            onSyncGoogleTasks={handleSyncGoogleTasks}
           />
         )}
 

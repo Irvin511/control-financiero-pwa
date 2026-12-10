@@ -224,6 +224,22 @@ export interface IdentifyStatementResult {
   message: string;
 }
 
+export interface SyncGoogleTasksResult {
+  ok: boolean;
+  error?: string;
+  creadas: number;
+  actualizadas: number;
+  totalPendientes: number;
+  tareas?: Array<{
+    tarjeta: string;
+    dueISO: string;
+    fechaLimiteISO: string;
+    monto: number;
+    estado: string;
+  }>;
+  message: string;
+}
+
 export interface ReceiptScanResult {
   ok: boolean;
   error?: string;

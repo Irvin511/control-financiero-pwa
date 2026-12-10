@@ -11,6 +11,7 @@ import type {
   ReceiptScanResult,
   RecurringExpense,
   StatementsResponse,
+  SyncGoogleTasksResult,
   TicketPayload,
   UpdateTicketPayload,
   UploadStatementPayload,
@@ -369,4 +370,14 @@ export async function postEmailReminder(
   data: { tarjeta: string; monto: number; fechaLimite: string; periodo: string; forzar?: boolean }
 ) {
   return gasPost<{ ok: boolean; duplicated: boolean; message: string; sentTo?: string }>(cfg, 'create_reminder', data);
+}
+
+export async function postSyncGoogleTasks(
+  cfg: AppConfig,
+  data: { tarjeta?: string; diasAntes?: number } = {}
+): Promise<SyncGoogleTasksResult> {
+  return gasPost<SyncGoogleTasksResult>(cfg, 'sync_google_tasks', {
+    tarjeta: data.tarjeta || '',
+    diasAntes: data.diasAntes ?? 5,
+  });
 }

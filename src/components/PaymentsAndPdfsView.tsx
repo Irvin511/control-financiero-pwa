@@ -10,6 +10,7 @@ import {
   FileText,
   FolderOpen,
   FolderPlus,
+  ListChecks,
   Loader2,
   Mail,
   RefreshCw,
@@ -27,6 +28,7 @@ import type {
   PrefillPago,
   RecordatorioPago,
   StatementsResponse,
+  SyncGoogleTasksResult,
 } from '../types/finance';
 import {
   descargarEventoICS,
@@ -75,6 +77,7 @@ interface PaymentsAndPdfsViewProps {
     renombrar?: boolean;
   }) => Promise<IdentifyStatementResult>;
   onSendEmailReminder: (rec: RecordatorioPago) => Promise<{ ok: boolean; message: string }>;
+  onSyncGoogleTasks: (tarjeta?: string) => Promise<SyncGoogleTasksResult>;
 }
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024;
@@ -95,10 +98,12 @@ export function PaymentsAndPdfsView({
   onTagPdf,
   onIdentifyPdf,
   onSendEmailReminder,
+  onSyncGoogleTasks,
 }: PaymentsAndPdfsViewProps) {
   const [subTab, setSubTab] = useState<PagosPdfsSubTab>('recordatorios');
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
   const [emailSendingCard, setEmailSendingCard] = useState<string | null>(null);
+  const [syncingTasksKey, setSyncingTasksKey] = useState<string | null>(null);
   const [taggingFileId, setTaggingFileId] = useState<string | null>(null);
   const [identifyingFileId, setIdentifyingFileId] = useState<string | null>(null);
   const [batchDetecting, setBatchDetecting] = useState<boolean>(false);
@@ -155,6 +160,18 @@ export function PaymentsAndPdfsView({
       setReminderNotice(res.message);
     } finally {
       setEmailSendingCard(null);
+    }
+  };
+
+  const handleSyncTasks = async (tarjeta?: string) => {
+    const key = tarjeta || 'ALL';
+    setSyncingTasksKey(key);
+    setReminderNotice(null);
+    try {
+      const res = await onSyncGoogleTasks(tarjeta);
+      setReminderNotice(res.message || res.error || 'Sincronización con Google Tasks finalizada.');
+    } finally {
+      setSyncingTasksKey(null);
     }
   };
 
@@ -491,11 +508,44 @@ export function PaymentsAndPdfsView({
             </div>
           </SectionCard>
 
+          {recordatorios.length > 0 && (
+            <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-gradient-to-r from-sky-50 to-teal-50 dark:from-sky-950/40 dark:to-teal-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white shadow-xs">
+                  <ListChecks className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Enviar recordatorios a Google Tasks (5 días antes)
+                  </div>
+                  <p className="text-[11.5px] text-slate-600 dark:text-slate-300 mt-0.5">
+                    Crea o actualiza una tarea por cada tarjeta pendiente con <strong>tarjeta, monto al corte, deuda total y fecha límite</strong> — sin duplicar tareas existentes.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(syncingTasksKey)}
+                onClick={() => void handleSyncTasks()}
+                className="inline-flex items-center justify-center gap-1.5 shrink-0 rounded-xl bg-sky-700 hover:bg-sky-600 disabled:opacity-50 px-3.5 py-2 text-xs font-extrabold text-white shadow-xs transition cursor-pointer"
+              >
+                {syncingTasksKey === 'ALL' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ListChecks className="h-4 w-4" />
+                )}
+                {syncingTasksKey === 'ALL'
+                  ? 'Sincronizando Tasks...'
+                  : `Enviar todas a Tasks (${recordatorios.length})`}
+              </button>
+            </div>
+          )}
+
           {!notifSupported && (
             <div className="flex items-start gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900 p-3 text-xs text-slate-600 dark:text-slate-300">
               <AlertCircle className="h-4 w-4 shrink-0 text-sky-600 mt-0.5" />
               <span>
-                Tu navegador no soporta Web Notifications API. Usa el botón <strong>Recordarme (.ics)</strong> en cada tarjeta para agregar la alerta automática (5 días antes y el día límite) en Google Calendar / iOS / Android.
+                Tu navegador no soporta Web Notifications API. Usa <strong>Enviar todas a Tasks</strong> o <strong>Recordarme (.ics)</strong> para recibir alertas 5 días antes en tu celular.
               </span>
             </div>
           )}
@@ -579,6 +629,21 @@ export function PaymentsAndPdfsView({
                       >
                         <CreditCard className="h-3.5 w-3.5" />
                         Registrar Pago
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(syncingTasksKey)}
+                        onClick={() => void handleSyncTasks(rec.tarjeta)}
+                        title="Crea o actualiza esta tarea en Google Tasks fechada 5 días antes del vencimiento"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 disabled:opacity-50 px-3 py-2 text-xs font-bold text-sky-800 dark:text-sky-200 transition cursor-pointer"
+                      >
+                        {syncingTasksKey === rec.tarjeta ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ListChecks className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                        )}
+                        Google Tasks (5d)
                       </button>
 
                       <button

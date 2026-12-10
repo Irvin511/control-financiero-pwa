@@ -315,6 +315,9 @@ function doPost(e) {
     if (action === 'create_reminder') {
       return jsonResponse_(enviarRecordatorioCorreo(data));
     }
+    if (action === 'sync_google_tasks') {
+      return jsonResponse_(sincronizarTareasGoogleTasks(data));
+    }
 
     return jsonResponse_({ ok: false, error: 'Acción POST no reconocida: ' + action });
   } catch (err) {
@@ -1988,6 +1991,163 @@ function enviarRecordatorioCorreo(datos) {
     duplicated: false,
     sentTo: email,
     message: 'Recordatorio enviado a ' + email + '.'
+  };
+}
+
+function sincronizarTareasGoogleTasks(datos) {
+  if (typeof Tasks === 'undefined' || !Tasks || !Tasks.Tasks) {
+    return {
+      ok: false,
+      error: 'Falta activar Tasks API en Apps Script: abre tu proyecto de Apps Script → menú izquierdo "Servicios (+)" → busca "Tasks API" → clic en Agregar → guarda y publica Versión: Nueva versión.'
+    };
+  }
+
+  var tarjetaFiltro = String((datos && datos.tarjeta) || '').trim();
+  var diasAntes = Number(datos && datos.diasAntes);
+  if (isNaN(diasAntes) || diasAntes < 0 || diasAntes > 15) diasAntes = 5;
+
+  var snap = obtenerDatosWebApp();
+  if (snap && snap.error) return { ok: false, error: snap.error };
+
+  var recordatorios = Array.isArray(snap.recordatorios) ? snap.recordatorios : [];
+  var tarjetasMap = {};
+  (snap.tarjetas || []).forEach(function(t) {
+    tarjetasMap[t.nombre] = t;
+  });
+
+  var pendientes = recordatorios.filter(function(r) {
+    if (!r || !(Number(r.montoCorte) > 0) || !r.fechaLimiteISO) return false;
+    if (tarjetaFiltro && r.tarjeta !== tarjetaFiltro) return false;
+    return true;
+  });
+
+  if (pendientes.length === 0) {
+    return {
+      ok: true,
+      creadas: 0,
+      actualizadas: 0,
+      totalPendientes: 0,
+      tareas: [],
+      message: tarjetaFiltro
+        ? 'La tarjeta ' + tarjetaFiltro + ' no tiene saldo pendiente al corte.'
+        : 'No hay tarjetas con pago al corte pendiente por agendar en Google Tasks.'
+    };
+  }
+
+  // Leer tareas abiertas existentes en @default para evitar duplicados
+  var existingByRef = {};
+  try {
+    var listRes = Tasks.Tasks.list('@default', {
+      showCompleted: false,
+      showHidden: false,
+      maxResults: 100
+    });
+    var items = (listRes && listRes.items) ? listRes.items : [];
+    for (var k = 0; k < items.length; k++) {
+      var noteTxt = String(items[k].notes || '');
+      var mRef = noteTxt.match(/\[Ref:\s*(CF-TASK-[^\]]+)\]/);
+      if (mRef && mRef[1]) {
+        existingByRef[mRef[1]] = items[k];
+      }
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      error: 'No se pudo leer Google Tasks. Verifica permisos ejecutando sincronizarTareasGoogleTasks una vez desde el editor de Apps Script. Detalle: ' + (e.message || e)
+    };
+  }
+
+  var tz = Session.getScriptTimeZone() || 'America/Mexico_City';
+  var hoyISO = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  var hoyParts = hoyISO.split('-').map(Number);
+  var hoyDate = new Date(hoyParts[0], hoyParts[1] - 1, hoyParts[2]);
+
+  function fmtMoneda_(n) {
+    var v = Math.round((Number(n) || 0) * 100) / 100;
+    return '$' + v.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  var creadas = 0;
+  var actualizadas = 0;
+  var resumenTareas = [];
+
+  for (var i = 0; i < pendientes.length; i++) {
+    var rec = pendientes[i];
+    var card = tarjetasMap[rec.tarjeta] || {};
+    var limParts = String(rec.fechaLimiteISO).split('-').map(Number);
+    if (limParts.length !== 3) continue;
+
+    var limDate = new Date(limParts[0], limParts[1] - 1, limParts[2]);
+    var dueDate = new Date(limDate.getTime());
+    dueDate.setDate(dueDate.getDate() - diasAntes);
+    if (dueDate.getTime() < hoyDate.getTime()) {
+      dueDate = new Date(hoyDate.getTime());
+    }
+    var dueISO = Utilities.formatDate(dueDate, tz, 'yyyy-MM-dd');
+    var dueRFC3339 = dueISO + 'T00:00:00.000Z';
+
+    var refTag = 'CF-TASK-' + sanitizarNombreArchivo_(rec.tarjeta) + '-' + rec.fechaLimiteISO;
+    var title = 'Pagar ' + rec.tarjeta + ' — ' + fmtMoneda_(rec.montoCorte);
+    var notes = [
+      'Tarjeta: ' + rec.tarjeta,
+      'Pago para no generar intereses: ' + fmtMoneda_(rec.montoCorte) + ' MXN',
+      'Deuda total actual: ' + fmtMoneda_(card.total || rec.montoCorte) + ' MXN' +
+        ' (MSI: ' + fmtMoneda_(card.msi || 0) + ' | En curso: ' + fmtMoneda_(card.enCurso || 0) + ')',
+      'Fecha límite de pago: ' + rec.fechaLimiteISO,
+      'Aviso programado (' + diasAntes + ' días antes): ' + dueISO,
+      'Periodo de corte: ' + (rec.periodoCorte || 'Actual'),
+      card.notas ? ('Notas: ' + card.notas) : '',
+      '',
+      'Al pagar, regístralo en tu app Control Financiero para actualizar tu disponible en banco.',
+      '[Ref: ' + refTag + ']'
+    ].filter(Boolean).join('\n');
+
+    var taskBody = {
+      title: title,
+      notes: notes,
+      due: dueRFC3339
+    };
+
+    var existing = existingByRef[refTag];
+    if (existing && existing.id) {
+      Tasks.Tasks.patch(taskBody, '@default', existing.id);
+      actualizadas++;
+      resumenTareas.push({
+        tarjeta: rec.tarjeta,
+        dueISO: dueISO,
+        fechaLimiteISO: rec.fechaLimiteISO,
+        monto: rec.montoCorte,
+        estado: 'actualizada'
+      });
+    } else {
+      Tasks.Tasks.insert(taskBody, '@default');
+      creadas++;
+      resumenTareas.push({
+        tarjeta: rec.tarjeta,
+        dueISO: dueISO,
+        fechaLimiteISO: rec.fechaLimiteISO,
+        monto: rec.montoCorte,
+        estado: 'creada'
+      });
+    }
+  }
+
+  var msg = 'Google Tasks sincronizado (' + diasAntes + ' días antes): ';
+  if (creadas > 0 && actualizadas > 0) {
+    msg += creadas + ' tarea(s) nueva(s) y ' + actualizadas + ' actualizada(s) sin duplicar.';
+  } else if (creadas > 0) {
+    msg += creadas + ' tarea(s) creada(s) con tarjeta, monto y fecha límite.';
+  } else {
+    msg += actualizadas + ' tarea(s) ya existente(s) actualizada(s) sin duplicar.';
+  }
+
+  return {
+    ok: true,
+    creadas: creadas,
+    actualizadas: actualizadas,
+    totalPendientes: pendientes.length,
+    tareas: resumenTareas,
+    message: msg
   };
 }
 
