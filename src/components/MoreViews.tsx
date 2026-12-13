@@ -3,7 +3,10 @@ import {
   Award,
   Calculator,
   CheckCircle2,
+  Copy,
   CreditCard,
+  Eye,
+  EyeOff,
   KeyRound,
   Link2,
   Loader2,
@@ -185,9 +188,24 @@ export function MoreViews({
   // Ajustes state
   const [apiUrl, setApiUrl] = useState(config.apiUrl);
   const [apiToken, setApiToken] = useState(config.apiToken);
+  const [showToken, setShowToken] = useState(false);
+  const [copiedField, setCopiedField] = useState<'url' | 'token' | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
+
+  const handleCopyField = async (field: 'url' | 'token', value: string) => {
+    const clean = value.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((curr) => (curr === field ? null : curr)), 2500);
+    } catch {
+      // Fallback: si falla portapapeles, al menos revelar el token para copiar manual
+      if (field === 'token') setShowToken(true);
+    }
+  };
 
   const totalDeuda = useMemo(
     () => (data.tarjetas || []).reduce((s, t) => s + (Number(t.total) || 0), 0),
@@ -1279,9 +1297,21 @@ export function MoreViews({
           >
             <div className="space-y-3.5">
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  API_URL (URL /exec de Apps Script)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                    API_URL (URL /exec de Apps Script)
+                  </label>
+                  {apiUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField('url', apiUrl)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/60 px-2 py-0.5 text-[11px] font-bold text-teal-700 dark:text-teal-300 transition cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedField === 'url' ? '¡Copiada!' : 'Copiar URL'}
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <Link2 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <input
@@ -1295,18 +1325,39 @@ export function MoreViews({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  API_TOKEN (Token secreto compartido)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                    API_TOKEN (Token secreto compartido)
+                  </label>
+                  {apiToken.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyField('token', apiToken)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/60 px-2 py-0.5 text-[11px] font-bold text-teal-700 dark:text-teal-300 transition cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedField === 'token' ? '¡Copiado!' : 'Copiar clave'}
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <input
-                    type="password"
+                    type={showToken ? 'text' : 'password'}
                     value={apiToken}
                     onChange={(e) => setApiToken(e.target.value)}
                     placeholder="Tu API_TOKEN configurado en Codigo_API.gs"
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-3 py-2.5 text-sm text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-9 pr-11 py-2.5 text-sm text-slate-900 dark:text-white focus:border-teal-600 focus:outline-none"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowToken((v) => !v)}
+                    aria-label={showToken ? 'Ocultar clave' : 'Mostrar clave'}
+                    title={showToken ? 'Ocultar clave' : 'Mostrar clave'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:text-teal-700 dark:hover:text-teal-300 transition cursor-pointer"
+                  >
+                    {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
               </div>
 
