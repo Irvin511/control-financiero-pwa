@@ -6,7 +6,17 @@ export const DEMO_DASHBOARD_DATA: DashboardData = {
   tarjetas: [
     { nombre: 'Volaris INVEX 0 (7074)', corte: 12, limite: 210000, pagoCorte: 0, msi: 77427.49, total: 77427.49, enCurso: 0, notas: 'Corte 12-nov-2026 | Límite pago 02-dic-2026' },
     { nombre: 'BBVA Azul (7114)', corte: 2, limite: 167400, pagoCorte: 0, msi: 43956.29, total: 43956.29, enCurso: 0, notas: 'Corte 02-nov-2026 | Límite pago 23-nov-2026' },
-    { nombre: 'Mercado Pago (4199)', corte: 21, limite: 60000, pagoCorte: 0, msi: 20950.7, total: 21395.56, enCurso: 444.86, notas: 'Corte 21-nov-2026 | Límite pago 01-dic-2026' },
+    {
+      nombre: 'Mercado Pago (4199)',
+      corte: 21,
+      limite: 60000,
+      pagoCorte: 6025.35,
+      msi: 20733.02,
+      total: 27229.8,
+      enCurso: 471.43,
+      notas: 'Corte 21-dic-2026 | Límite pago 04-ene-2027 | Estado: Conciliado/Validado | Pago s/i: $6,025.35 | Mínimo: $852.43',
+      validadoEstadoCuenta: true,
+    },
     { nombre: 'Banamex Oro (8773)', corte: 6, limite: 34500, pagoCorte: 0, msi: 166.23, total: 166.23, enCurso: 0, notas: 'Corte 06-nov-2026 | Límite pago 26-nov-2026' },
     { nombre: 'Vexi Amex (7032)', corte: 3, limite: 24000, pagoCorte: 2441.79, msi: 743.57, total: 4442.16, enCurso: 1256.8, notas: 'Corte 03-nov-2026 | Límite pago 18-nov-2026' },
     { nombre: 'RappiCard (8710)', corte: 6, limite: 44000, pagoCorte: 0, msi: 0, total: 414.7, enCurso: 414.7, notas: 'Corte 06-nov-2026 | Límite pago 26-nov-2026' },

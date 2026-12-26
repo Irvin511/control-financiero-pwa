@@ -25,6 +25,7 @@
  */
 
 var SPREADSHEET_ID = '1tECVkHfVEqOleWbZ_e5O_Z84ZfvU57GzWd9z4WJsvz0';
+var V2_CONCILIADO_SHEET_ID = '1-qNKis8co_yBVjAVA4JU1tYV7nx7MPJRdrwICInuBNg';
 var STATEMENTS_FOLDER_ID = '13CZMpTvW1s7ND5uHxvgUTy2oDEM5zCiU';
 var DEFAULT_API_TOKEN = '[INSERTAR_TOKEN_SECRETO]';
 var DEFAULT_GEMINI_API_KEY = '';
@@ -177,13 +178,99 @@ function parseFechaNotasEs_(str) {
   return new Date(parseInt(m[3], 10), mes, parseInt(m[1], 10));
 }
 
+function parseFechaFlexible_(val) {
+  if (!val) return null;
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return new Date(val.getFullYear(), val.getMonth(), val.getDate());
+  }
+  var s = String(val).trim();
+  var mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (mIso) {
+    return new Date(parseInt(mIso[1], 10), parseInt(mIso[2], 10) - 1, parseInt(mIso[3], 10));
+  }
+  return parseFechaNotasEs_(s);
+}
+
 function parseNotasTarjeta_(notas) {
-  var mc = String(notas || '').match(/Corte\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
-  var ml = String(notas || '').match(/L[ií]mite\s+pago\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
+  var txt = String(notas || '');
+  var mc = txt.match(/Corte\s+(\d{4}-\d{2}-\d{2}|\d{1,2}-[a-z]{3}-\d{4})/i);
+  var ml = txt.match(/L[ií]mite\s+pago\s+(\d{4}-\d{2}-\d{2}|\d{1,2}-[a-z]{3}-\d{4})/i);
   return {
-    corteDt: mc ? parseFechaNotasEs_(mc[1]) : null,
-    limiteDt: ml ? parseFechaNotasEs_(ml[1]) : null
+    corteDt: mc ? parseFechaFlexible_(mc[1]) : null,
+    limiteDt: ml ? parseFechaFlexible_(ml[1]) : null,
+    esConciliado: /conciliado|validado/i.test(txt)
   };
+}
+
+function leerCortesValidadosV2_(tz) {
+  var porDigitos = {};
+  if (!V2_CONCILIADO_SHEET_ID) return porDigitos;
+  try {
+    var ssV2 = SpreadsheetApp.openById(V2_CONCILIADO_SHEET_ID);
+    var hoja = ssV2.getSheetByName('Tarjetas');
+    if (!hoja) return porDigitos;
+    var rows = hoja.getDataRange().getValues();
+    var hdrIdx = -1;
+    for (var i = 0; i < rows.length; i++) {
+      var rowTxt = rows[i].join('|').toLowerCase();
+      if (rowTxt.indexOf('terminación') !== -1 || rowTxt.indexOf('terminacion') !== -1) {
+        hdrIdx = i;
+        break;
+      }
+    }
+    if (hdrIdx === -1) return porDigitos;
+
+    var hdr = rows[hdrIdx].map(function(h) { return String(h || '').trim().toLowerCase(); });
+    function idxOf_(needle) {
+      for (var c = 0; c < hdr.length; c++) {
+        if (hdr[c].indexOf(needle) !== -1) return c;
+      }
+      return -1;
+    }
+    var iTerm = idxOf_('terminac');
+    var iPer = idxOf_('periodo');
+    var iCorte = idxOf_('fecha corte');
+    var iLim = idxOf_('fecha l');
+    var iPago = idxOf_('pago sin intereses');
+    var iMin = idxOf_('pago m');
+    var iMsi = idxOf_('msi pendientes');
+    var iEst = idxOf_('estado');
+
+    function numV2_(v) {
+      if (typeof v === 'number') return Math.round(v * 100) / 100;
+      var n = parseFloat(String(v || '').replace(/[$,\s]/g, ''));
+      return isNaN(n) ? 0 : Math.round(n * 100) / 100;
+    }
+
+    for (var r = hdrIdx + 1; r < rows.length; r++) {
+      var row = rows[r];
+      var termRaw = iTerm !== -1 ? String(row[iTerm] || '').replace(/\D/g, '') : '';
+      if (!termRaw) continue;
+      var term4 = ('0000' + termRaw).slice(-4);
+      var estTxt = iEst !== -1 ? String(row[iEst] || '').trim() : '';
+      if (estTxt && !/conciliado|validado/i.test(estTxt)) continue;
+
+      var corteDt = iCorte !== -1 ? parseFechaFlexible_(row[iCorte]) : null;
+      var limDt = iLim !== -1 ? parseFechaFlexible_(row[iLim]) : null;
+      if (!corteDt || !limDt) continue;
+
+      porDigitos[term4] = {
+        terminacion: term4,
+        periodo: iPer !== -1 ? fmtPeriodo_(row[iPer], tz) : fmtPeriodo_(corteDt, tz),
+        corteDt: corteDt,
+        limiteDt: limDt,
+        fechaCorteISO: fmtFecha_(corteDt, tz),
+        fechaLimiteISO: fmtFecha_(limDt, tz),
+        pagoSinIntereses: iPago !== -1 ? numV2_(row[iPago]) : 0,
+        pagoMinimo: iMin !== -1 ? numV2_(row[iMin]) : 0,
+        msiPendientes: iMsi !== -1 ? numV2_(row[iMsi]) : 0,
+        estado: estTxt || 'Conciliado'
+      };
+    }
+  } catch (e) {
+    // Fallback silencioso: si V2 no está disponible, se usa únicamente la hoja maestra
+  }
+  return porDigitos;
 }
 
 // ----------------------------------------------------------------------------
@@ -358,7 +445,8 @@ function obtenerDatosWebApp() {
     var ahora = new Date();
     var hoySoloFecha = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
 
-    // 1. TARJETAS (incluyendo Col I: Cargos_En_Curso)
+    // 1. TARJETAS (incluyendo Col I: Cargos_En_Curso + prioridad a cortes conciliados V2)
+    var cortesV2 = leerCortesValidadosV2_(tz);
     var hojaTarjetas = ss.getSheetByName('Tarjetas');
     var tarjetas = [];
     var pagoUltimoCorteTotal = 0;
@@ -368,17 +456,48 @@ function obtenerDatosWebApp() {
         var nombre = String(dataT[i][0] || '').trim();
         if (nombre && nombre.toLowerCase().indexOf('total') === -1) {
           var pCorte = Number(dataT[i][4]) || 0;
+          var msiVal = Number(dataT[i][5]) || 0;
+          var totalVal = Number(dataT[i][6]) || 0;
           var enCurso = Number(dataT[i][8]) || 0;
+          var notasVal = String(dataT[i][7] || '');
+          var parsedN = parseNotasTarjeta_(notasVal);
+          var validadoEC = Boolean(parsedN.esConciliado);
+
+          // Priorizar estado de cuenta conciliado en V2 sobre arrastre de notas previo (sin resucitar tarjetas ya pagadas en $0)
+          var mDig = nombre.match(/\((\d{4})\)/);
+          var v2Rec = mDig ? cortesV2[mDig[1]] : null;
+          if (v2Rec && pCorte > 0) {
+            var notasEsAnterior = !parsedN.corteDt || parsedN.corteDt.getTime() <= v2Rec.corteDt.getTime();
+            if (notasEsAnterior) {
+              if (v2Rec.pagoSinIntereses > 0) {
+                var diffCorte = v2Rec.pagoSinIntereses - pCorte;
+                pCorte = v2Rec.pagoSinIntereses;
+                totalVal = Math.round((totalVal + diffCorte) * 100) / 100;
+              }
+              if (v2Rec.msiPendientes > 0 && Math.abs(v2Rec.msiPendientes - msiVal) > 0.01) {
+                var diffMsi = v2Rec.msiPendientes - msiVal;
+                msiVal = v2Rec.msiPendientes;
+                totalVal = Math.round((totalVal + diffMsi) * 100) / 100;
+              }
+              if (!parsedN.corteDt || parsedN.corteDt.getTime() < v2Rec.corteDt.getTime()) {
+                notasVal = 'Corte ' + v2Rec.fechaCorteISO + ' | Límite pago ' + v2Rec.fechaLimiteISO +
+                  ' | Estado: Conciliado/Validado (V2) | Pago s/i: $' + v2Rec.pagoSinIntereses.toFixed(2);
+              }
+              validadoEC = true;
+            }
+          }
+
           pagoUltimoCorteTotal += pCorte;
           tarjetas.push({
             nombre: nombre,
             corte: Number(dataT[i][2]) || 28,
             limite: Number(dataT[i][3]) || 0,
             pagoCorte: Math.round(pCorte * 100) / 100,
-            msi: Math.round((Number(dataT[i][5]) || 0) * 100) / 100,
-            total: Math.round((Number(dataT[i][6]) || 0) * 100) / 100,
+            msi: Math.round(msiVal * 100) / 100,
+            total: Math.round(totalVal * 100) / 100,
             enCurso: Math.round(enCurso * 100) / 100,
-            notas: String(dataT[i][7] || '')
+            notas: notasVal,
+            validadoEstadoCuenta: validadoEC
           });
         }
       }
@@ -586,6 +705,7 @@ function obtenerDatosWebApp() {
       var parsed = parseNotasTarjeta_(tCard.notas);
       var limDt = parsed.limiteDt;
       var corteDt = parsed.corteDt;
+      var validadoEC = Boolean(tCard.validadoEstadoCuenta || parsed.esConciliado);
       var cicloProyectado = false;
 
       // Calcular intervalo real corte -> límite de esta tarjeta (default 20 días)
@@ -595,11 +715,12 @@ function obtenerDatosWebApp() {
         if (diffGap >= 10 && diffGap <= 35) gapDias = diffGap;
       }
 
-      // Si las Notas aún tienen fecha de un ciclo anterior ya cerrado, proyectar al ciclo vigente
+      // Solo proyectar si NO hay estado de cuenta validado y la fecha límite quedó antes del corte más reciente
       var corteReciente = hoySoloFecha.getDate() >= (tCard.corte || 28)
         ? new Date(hoySoloFecha.getFullYear(), hoySoloFecha.getMonth(), tCard.corte || 28)
         : new Date(hoySoloFecha.getFullYear(), hoySoloFecha.getMonth() - 1, tCard.corte || 28);
-      if (limDt && limDt.getTime() < corteReciente.getTime()) {
+      var yaEsCicloVigente = corteDt && corteDt.getTime() >= corteReciente.getTime();
+      if (!validadoEC && !yaEsCicloVigente && limDt && limDt.getTime() < corteReciente.getTime()) {
         corteDt = corteReciente;
         limDt = new Date(corteReciente.getTime() + gapDias * 86400000);
         cicloProyectado = true;
@@ -612,7 +733,7 @@ function obtenerDatosWebApp() {
       else if (diasRestantes <= 10) semaforo = 'proximo';
 
       var resInfo = resumenPendientePorTarjeta[tCard.nombre] || null;
-      var periodoCorteRec = cicloProyectado && corteDt
+      var periodoCorteRec = (validadoEC || cicloProyectado) && corteDt
         ? fmtPeriodo_(corteDt, tz)
         : (resInfo ? resInfo.periodo : (corteDt ? fmtPeriodo_(corteDt, tz) : Utilities.formatDate(ahora, tz, 'yyyy-MM')));
 
@@ -625,9 +746,10 @@ function obtenerDatosWebApp() {
         diasRestantes: diasRestantes,
         semaforo: semaforo,
         periodoCorte: periodoCorteRec,
-        estadoCorte: resInfo ? resInfo.estado : 'Pendiente',
+        estadoCorte: validadoEC ? 'Conciliado' : (resInfo ? resInfo.estado : 'Pendiente'),
         notas: tCard.notas,
-        cicloProyectado: cicloProyectado
+        cicloProyectado: cicloProyectado,
+        validadoEstadoCuenta: validadoEC
       });
     }
     recordatorios.sort(function(a, b) { return a.diasRestantes - b.diasRestantes; });

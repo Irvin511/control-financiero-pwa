@@ -71,6 +71,7 @@ interface MoreViewsProps {
   onToggleDarkMode: () => void;
   onSaveConfig: (cfg: AppConfig) => void;
   onManualSync: () => Promise<void>;
+  onForceReload: () => Promise<void>;
   onClearCache: () => void;
   onEditTicket: (ticket: MovimientoContado) => void;
   onRegisterRecurring: (payload: TicketPayload) => Promise<{ ok: boolean; message: string }>;
@@ -159,6 +160,7 @@ export function MoreViews({
   onToggleDarkMode,
   onSaveConfig,
   onManualSync,
+  onForceReload,
   onClearCache,
   onEditTicket,
   onRegisterRecurring,
@@ -1423,31 +1425,49 @@ export function MoreViews({
 
               <div className="flex items-center justify-between gap-3 py-1 border-t border-slate-100 dark:border-slate-800 pt-3">
                 <div>
-                  <div className="font-bold text-slate-900 dark:text-white">Sincronización Instantánea</div>
-                  <div className="text-slate-500">Última actualización: {fmtHoraSync(lastSyncedAt)}</div>
+                  <div className="font-bold text-slate-900 dark:text-white">Sincronización y recarga forzada</div>
+                  <div className="text-slate-500">Última actualización: {fmtHoraSync(lastSyncedAt)} · Purga cachés de Sheets/CSV y SW</div>
                 </div>
-                <button
-                  type="button"
-                  disabled={syncingNow}
-                  onClick={async () => {
-                    setSyncingNow(true);
-                    try {
-                      await onManualSync();
-                    } finally {
-                      setSyncingNow(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-50 px-3 py-2 font-bold text-white cursor-pointer"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
-                  Recargar ahora
-                </button>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={syncingNow}
+                    onClick={async () => {
+                      setSyncingNow(true);
+                      try {
+                        await onManualSync();
+                      } finally {
+                        setSyncingNow(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/50 disabled:opacity-50 px-3 py-2 font-bold text-teal-800 dark:text-teal-200 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
+                    Sincronizar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingNow}
+                    onClick={async () => {
+                      setSyncingNow(true);
+                      try {
+                        await onForceReload();
+                      } finally {
+                        setSyncingNow(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-600 disabled:opacity-50 px-3 py-2 font-bold text-white cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
+                    Forzar recarga de datos
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-3 py-1 border-t border-slate-100 dark:border-slate-800 pt-3">
                 <div>
                   <div className="font-bold text-slate-900 dark:text-white">Limpiar caché local</div>
-                  <div className="text-slate-500">Borra el JSON en caché del navegador sin afectar tus datos en Google Sheets</div>
+                  <div className="text-slate-500">Borra el JSON en caché del navegador y Service Worker sin afectar Google Sheets</div>
                 </div>
                 <button
                   type="button"
@@ -1469,6 +1489,10 @@ export function MoreViews({
               <li>
                 <strong>Hoja maestra:</strong> Control_Financiero_Irvin_Cano{' '}
                 <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">1tECVkHfVEqOleWbZ_e5O_Z84ZfvU57GzWd9z4WJsvz0</code>
+              </li>
+              <li>
+                <strong>Cortes conciliados (V2):</strong> Control_Financiero_Irvin_Cano_V2{' '}
+                <code className="font-mono text-[11px] text-teal-700 dark:text-teal-300">1-qNKis8co_yBVjAVA4JU1tYV7nx7MPJRdrwICInuBNg</code>
               </li>
               <li>
                 <strong>Estados de Cuenta:</strong>{' '}

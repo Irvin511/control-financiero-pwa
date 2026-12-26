@@ -1,4 +1,4 @@
-import type { RecordatorioPago, SemaforoNivel, Tarjeta } from '../types/finance';
+import type { DashboardData, RecordatorioPago, SemaforoNivel, Tarjeta } from '../types/finance';
 
 export const NOMINA_PROMEDIO_MENSUAL = 19094.26;
 export const PLAN_SALIDA_MSI_FECHA_LIMITE = '2027-03-01';
@@ -99,16 +99,27 @@ export function fmtHoraSync(iso: string | null): string {
 }
 
 export function parseEsDate(str: string): Date | null {
-  const m = String(str || '').match(/(\d{1,2})-([a-z]{3})-(\d{4})/i);
+  const s = String(str || '').trim();
+  const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (mIso) {
+    return new Date(parseInt(mIso[1], 10), parseInt(mIso[2], 10) - 1, parseInt(mIso[3], 10));
+  }
+  const m = s.match(/(\d{1,2})-([a-z]{3})-(\d{4})/i);
   if (!m) return null;
   const mon = MES_MAP[m[2].toLowerCase()];
   if (mon === undefined) return null;
   return new Date(parseInt(m[3], 10), mon, parseInt(m[1], 10));
 }
 
-export function parseNotasFechas(notas: string): { corteDt: Date | null; limDt: Date | null; gap: number } {
-  const mc = String(notas || '').match(/Corte\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
-  const ml = String(notas || '').match(/L[ií]mite\s+pago\s+(\d{1,2}-[a-z]{3}-\d{4})/i);
+export function parseNotasFechas(notas: string): {
+  corteDt: Date | null;
+  limDt: Date | null;
+  gap: number;
+  esConciliado: boolean;
+} {
+  const txt = String(notas || '');
+  const mc = txt.match(/Corte\s+(\d{4}-\d{2}-\d{2}|\d{1,2}-[a-z]{3}-\d{4})/i);
+  const ml = txt.match(/L[ií]mite\s+pago\s+(\d{4}-\d{2}-\d{2}|\d{1,2}-[a-z]{3}-\d{4})/i);
   const corteDt = mc ? parseEsDate(mc[1]) : null;
   const limDt = ml ? parseEsDate(ml[1]) : null;
   let gap = 20;
@@ -116,7 +127,103 @@ export function parseNotasFechas(notas: string): { corteDt: Date | null; limDt: 
     const diff = Math.round((limDt.getTime() - corteDt.getTime()) / 86400000);
     if (diff >= 10 && diff <= 35) gap = diff;
   }
-  return { corteDt, limDt, gap };
+  return { corteDt, limDt, gap, esConciliado: /conciliado|validado/i.test(txt) };
+}
+
+interface ValidatedStatementSpec {
+  terminacion: string;
+  periodo: string;
+  fechaCorteISO: string;
+  fechaLimiteISO: string;
+  pagoSinIntereses: number;
+  msiPendiente: number;
+  notasValidado: string;
+}
+
+const VALIDATED_STATEMENTS_V2: ValidatedStatementSpec[] = [
+  {
+    terminacion: '4199',
+    periodo: '2026-12',
+    fechaCorteISO: '2026-12-21',
+    fechaLimiteISO: '2027-01-04',
+    pagoSinIntereses: 6025.35,
+    msiPendiente: 20733.02,
+    notasValidado:
+      'Corte 21-dic-2026 | Límite pago 04-ene-2027 | Estado: Conciliado/Validado | Pago s/i: $6,025.35 | Mínimo: $852.43 | MSI: $20,733.02 | Abono previo: -$6,061.10',
+  },
+];
+
+/**
+ * Prioriza los estados de cuenta validados (Control_Financiero_Irvin_Cano_V2) sobre arrastres de notas previas
+ * si aún llegan datos rezagados de caché o de una versión anterior de Apps Script, sin resucitar tarjetas ya pagadas ($0).
+ */
+export function reconcileDashboardData(raw: DashboardData): DashboardData {
+  if (!raw || !Array.isArray(raw.tarjetas)) return raw;
+  let changed = false;
+
+  const tarjetas = raw.tarjetas.map((t) => {
+    const mDig = t.nombre.match(/\((\d{4})\)/);
+    const spec = mDig ? VALIDATED_STATEMENTS_V2.find((v) => v.terminacion === mDig[1]) : undefined;
+    if (!spec) return t;
+
+    const pCorte = Number(t.pagoCorte) || 0;
+    const pf = parseNotasFechas(t.notas);
+    const specCorteDt = parseISO(spec.fechaCorteISO);
+    const notasEsAnterior = !pf.corteDt || pf.corteDt.getTime() < specCorteDt.getTime();
+    const esMontoArrastreViejo = Math.abs(pCorte - 6061.1) < 0.02;
+
+    if (pCorte > 0 && (notasEsAnterior || esMontoArrastreViejo)) {
+      changed = true;
+      const nextPago = spec.pagoSinIntereses;
+      const nextMsi = Math.abs((Number(t.msi) || 0) - 20950.7) < 0.05 ? spec.msiPendiente : Number(t.msi) || 0;
+      const enCurso = getEnCurso(t);
+      return {
+        ...t,
+        pagoCorte: nextPago,
+        msi: nextMsi,
+        total: Math.round((nextPago + nextMsi + enCurso) * 100) / 100,
+        notas: spec.notasValidado,
+        validadoEstadoCuenta: true,
+      };
+    }
+
+    if (pf.esConciliado || (pf.corteDt && pf.corteDt.getTime() >= specCorteDt.getTime())) {
+      return { ...t, validadoEstadoCuenta: true };
+    }
+    return t;
+  });
+
+  if (!changed) return { ...raw, tarjetas };
+
+  const pagoUltimoCorte = Math.round(tarjetas.reduce((s, t) => s + (Number(t.pagoCorte) || 0), 0) * 100) / 100;
+  const recordatorios = Array.isArray(raw.recordatorios)
+    ? raw.recordatorios.map((r) => {
+        const mDig = r.tarjeta.match(/\((\d{4})\)/);
+        const spec = mDig ? VALIDATED_STATEMENTS_V2.find((v) => v.terminacion === mDig[1]) : undefined;
+        if (!spec || !(Number(r.montoCorte) > 0)) return r;
+        if (r.fechaLimiteISO === '2026-12-31' || Math.abs(r.montoCorte - 6061.1) < 0.02 || r.cicloProyectado) {
+          return {
+            ...r,
+            montoCorte: spec.pagoSinIntereses,
+            fechaCorteISO: spec.fechaCorteISO,
+            fechaLimiteISO: spec.fechaLimiteISO,
+            periodoCorte: spec.periodo,
+            estadoCorte: 'Conciliado',
+            notas: spec.notasValidado,
+            cicloProyectado: false,
+            validadoEstadoCuenta: true,
+          };
+        }
+        return r;
+      })
+    : raw.recordatorios;
+
+  return {
+    ...raw,
+    tarjetas,
+    recordatorios,
+    kpis: raw.kpis ? { ...raw.kpis, pagoUltimoCorte } : raw.kpis,
+  };
 }
 
 export function dateToISO(d: Date): string {
@@ -150,14 +257,27 @@ export function buildRecordatoriosFromTarjetas(tarjetas: Tarjeta[], apiRecordato
     .map((t) => {
       const fromApi = apiMap.get(t.nombre);
       const pf = parseNotasFechas(t.notas);
-      let limDt = fromApi?.fechaLimiteISO ? parseISO(fromApi.fechaLimiteISO) : pf.limDt;
-      let corteDt = fromApi?.fechaCorteISO ? parseISO(fromApi.fechaCorteISO) : pf.corteDt;
-      let cicloProyectado = Boolean(fromApi?.cicloProyectado);
+      const validadoEstadoCuenta = Boolean(t.validadoEstadoCuenta || pf.esConciliado || fromApi?.validadoEstadoCuenta);
 
-      // Si las Notas aún tienen fecha de un ciclo anterior (su límite ya quedó antes del corte más reciente),
-      // proyectar al ciclo vigente usando el mismo intervalo real corte -> límite de esa tarjeta.
+      // Si las Notas ya tienen estado de cuenta validado, tienen prioridad estricta sobre proyecciones previas de la API
+      let limDt = pf.esConciliado && pf.limDt
+        ? pf.limDt
+        : fromApi?.fechaLimiteISO && !fromApi.cicloProyectado
+        ? parseISO(fromApi.fechaLimiteISO)
+        : pf.limDt || (fromApi?.fechaLimiteISO ? parseISO(fromApi.fechaLimiteISO) : null);
+
+      let corteDt = pf.esConciliado && pf.corteDt
+        ? pf.corteDt
+        : fromApi?.fechaCorteISO && !fromApi.cicloProyectado
+        ? parseISO(fromApi.fechaCorteISO)
+        : pf.corteDt || (fromApi?.fechaCorteISO ? parseISO(fromApi.fechaCorteISO) : null);
+
+      let cicloProyectado = validadoEstadoCuenta ? false : Boolean(fromApi?.cicloProyectado);
+
+      // Solo proyectar si NO hay estado de cuenta validado y el límite quedó antes del corte más reciente
       const mostRecentCorte = getMostRecentClosedCorte(hoy, t.corte || 28);
-      if (limDt && limDt.getTime() < mostRecentCorte.getTime()) {
+      const yaEsCicloVigente = Boolean(corteDt && corteDt.getTime() >= mostRecentCorte.getTime());
+      if (!validadoEstadoCuenta && !yaEsCicloVigente && limDt && limDt.getTime() < mostRecentCorte.getTime()) {
         corteDt = mostRecentCorte;
         limDt = new Date(mostRecentCorte.getTime() + pf.gap * 86400000);
         cicloProyectado = true;
@@ -171,7 +291,7 @@ export function buildRecordatoriosFromTarjetas(tarjetas: Tarjeta[], apiRecordato
       else if (diasRestantes <= 10) semaforo = 'proximo';
 
       const periodoCorte =
-        cicloProyectado && corteDt
+        (validadoEstadoCuenta || cicloProyectado) && corteDt
           ? dateToISO(corteDt).slice(0, 7)
           : fromApi?.periodoCorte ||
             (corteDt ? dateToISO(corteDt).slice(0, 7) : periodoActualYYYYMM());
@@ -185,9 +305,10 @@ export function buildRecordatoriosFromTarjetas(tarjetas: Tarjeta[], apiRecordato
         diasRestantes,
         semaforo,
         periodoCorte,
-        estadoCorte: fromApi?.estadoCorte || 'Pendiente',
+        estadoCorte: validadoEstadoCuenta ? 'Conciliado' : fromApi?.estadoCorte || 'Pendiente',
         notas: t.notas,
         cicloProyectado,
+        validadoEstadoCuenta,
       };
     })
     .sort((a, b) => a.diasRestantes - b.diasRestantes);

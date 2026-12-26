@@ -16,13 +16,22 @@ import type {
   UpdateTicketPayload,
   UploadStatementPayload,
 } from '../types/finance';
+import { reconcileDashboardData } from '../utils/format';
 
 const CONFIG_KEY = 'cf_irvin_config_v1';
-const CACHE_KEY = 'cf_irvin_dashboard_cache_v1';
-const STATEMENTS_CACHE_KEY = 'cf_irvin_statements_cache_v1';
+const LEGACY_CACHE_KEYS = ['cf_irvin_dashboard_cache_v1', 'cf_irvin_statements_cache_v1'];
+const CACHE_KEY = 'cf_irvin_dashboard_cache_v2';
+const STATEMENTS_CACHE_KEY = 'cf_irvin_statements_cache_v2';
 const OFFLINE_QUEUE_KEY = 'cf_irvin_offline_queue_v1';
 const COACH_CACHE_KEY = 'cf_irvin_coach_cache_v1';
 const RECURRING_KEY = 'cf_irvin_recurring_v1';
+
+// Invalidar automáticamente cachés viejas de versiones previas al cargar el bundle nuevo
+try {
+  LEGACY_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
+} catch {
+  // Ignorar
+}
 
 export function loadCachedCoach(): FinancialCoachResult | null {
   try {
@@ -132,7 +141,10 @@ export function loadCachedDashboard(): CachedDashboard | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || !parsed.data || !Array.isArray(parsed.data.tarjetas)) return null;
-    return parsed as CachedDashboard;
+    return {
+      data: reconcileDashboardData(parsed.data as DashboardData),
+      updatedAt: String(parsed.updatedAt || ''),
+    };
   } catch {
     return null;
   }
@@ -167,8 +179,62 @@ export function saveCachedStatements(data: StatementsResponse): void {
 }
 
 export function clearLocalCaches(): void {
+  LEGACY_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
   localStorage.removeItem(CACHE_KEY);
   localStorage.removeItem(STATEMENTS_CACHE_KEY);
+}
+
+/**
+ * Purga cachés locales + respuestas viejas de Sheets/CSV en Cache Storage y pide actualización al Service Worker.
+ */
+export async function purgeAllRuntimeCaches(): Promise<void> {
+  clearLocalCaches();
+  if (typeof window === 'undefined') return;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.active) {
+        reg.active.postMessage({ type: 'PURGE_DATA_CACHES' });
+      }
+      if (reg?.waiting) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      await reg?.update();
+    }
+  } catch {
+    // Ignorar en entornos sin SW
+  }
+
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.map(async (key) => {
+          const cache = await caches.open(key);
+          const reqs = await cache.keys();
+          await Promise.all(
+            reqs
+              .filter((req) => {
+                const u = req.url.toLowerCase();
+                return (
+                  u.includes('script.google.com') ||
+                  u.includes('docs.google.com') ||
+                  u.includes('sheets.googleapis.com') ||
+                  u.includes('.csv') ||
+                  u.includes('format=csv') ||
+                  u.includes('gviz/tq') ||
+                  u.includes('api=1')
+                );
+              })
+              .map((req) => cache.delete(req))
+          );
+        })
+      );
+    }
+  } catch {
+    // Ignorar
+  }
 }
 
 async function parseGasJson<T>(res: Response): Promise<T> {
@@ -196,12 +262,21 @@ const CORS_HELP_MSG =
 
 /**
  * GET compatible con CORS de Google Apps Script (sin encabezados personalizados ni cookies multi-cuenta).
+ * Siempre usa `cache: 'no-store'` y añade `_ts` para invalidar cachés intermedias en recargas forzadas.
  */
-async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<string, string> = {}): Promise<T> {
+async function gasGet<T>(
+  cfg: AppConfig,
+  action: string,
+  extraParams: Record<string, string> = {},
+  options?: { force?: boolean }
+): Promise<T> {
   const url = new URL(cfg.apiUrl.trim());
   url.searchParams.set('api', '1');
   url.searchParams.set('action', action);
   url.searchParams.set('token', cfg.apiToken.trim());
+  if (options?.force) {
+    url.searchParams.set('_ts', String(Date.now()));
+  }
   Object.entries(extraParams).forEach(([k, v]) => {
     if (v) url.searchParams.set(k, v);
   });
@@ -212,6 +287,7 @@ async function gasGet<T>(cfg: AppConfig, action: string, extraParams: Record<str
       method: 'GET',
       redirect: 'follow',
       credentials: 'omit',
+      cache: 'no-store',
     });
   } catch {
     throw new Error(CORS_HELP_MSG);
@@ -234,6 +310,7 @@ async function gasPost<T>(cfg: AppConfig, action: string, data: unknown): Promis
       method: 'POST',
       redirect: 'follow',
       credentials: 'omit',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
@@ -263,15 +340,20 @@ export async function testConnection(apiUrl: string, apiToken: string) {
     geminiConfigured?: boolean;
     geminiModel?: string;
     serverTime: string;
-  }>({ apiUrl, apiToken, demoMode: false }, 'ping');
+  }>({ apiUrl, apiToken, demoMode: false }, 'ping', {}, { force: true });
 }
 
-export async function fetchDashboard(cfg: AppConfig): Promise<DashboardData> {
-  return gasGet<DashboardData>(cfg, 'dashboard');
+export async function fetchDashboard(cfg: AppConfig, options?: { force?: boolean }): Promise<DashboardData> {
+  const raw = await gasGet<DashboardData>(cfg, 'dashboard', {}, options);
+  return reconcileDashboardData(raw);
 }
 
-export async function fetchStatements(cfg: AppConfig, periodo?: string): Promise<StatementsResponse> {
-  return gasGet<StatementsResponse>(cfg, 'list_statements', periodo ? { periodo } : {});
+export async function fetchStatements(
+  cfg: AppConfig,
+  periodo?: string,
+  options?: { force?: boolean }
+): Promise<StatementsResponse> {
+  return gasGet<StatementsResponse>(cfg, 'list_statements', periodo ? { periodo } : {}, options);
 }
 
 export async function postTicket(cfg: AppConfig, data: TicketPayload) {

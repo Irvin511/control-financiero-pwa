@@ -78,6 +78,7 @@ interface PaymentsAndPdfsViewProps {
   }) => Promise<IdentifyStatementResult>;
   onSendEmailReminder: (rec: RecordatorioPago) => Promise<{ ok: boolean; message: string }>;
   onSyncGoogleTasks: (tarjeta?: string) => Promise<SyncGoogleTasksResult>;
+  onForceReload?: () => Promise<void>;
 }
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024;
@@ -99,8 +100,10 @@ export function PaymentsAndPdfsView({
   onIdentifyPdf,
   onSendEmailReminder,
   onSyncGoogleTasks,
+  onForceReload,
 }: PaymentsAndPdfsViewProps) {
   const [subTab, setSubTab] = useState<PagosPdfsSubTab>('recordatorios');
+  const [forcingReload, setForcingReload] = useState(false);
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
   const [emailSendingCard, setEmailSendingCard] = useState<string | null>(null);
   const [syncingTasksKey, setSyncingTasksKey] = useState<string | null>(null);
@@ -485,9 +488,30 @@ export function PaymentsAndPdfsView({
             title="Cobertura de Cortes Pendientes vs. Disponible en Banco"
             subtitle={`${recordatorios.length} tarjeta(s) con Pago_Último_Corte > $0 · Total exigible: ${fmtMXN(totalExigible)}`}
             right={
-              <Badge variant={faltaBanco > 0 ? 'warn' : 'ok'} className="tabular-nums">
-                {faltaBanco > 0 ? `Faltan ${fmtMXN(faltaBanco)}` : 'Todo cubierto'}
-              </Badge>
+              <div className="flex items-center gap-2">
+                {onForceReload && (
+                  <button
+                    type="button"
+                    disabled={forcingReload}
+                    onClick={async () => {
+                      setForcingReload(true);
+                      try {
+                        await onForceReload();
+                      } finally {
+                        setForcingReload(false);
+                      }
+                    }}
+                    title="Purga cachés viejos y recarga los saldos en vivo desde Google Sheets"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-teal-500 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${forcingReload ? 'animate-spin text-teal-600' : ''}`} />
+                    Forzar recarga
+                  </button>
+                )}
+                <Badge variant={faltaBanco > 0 ? 'warn' : 'ok'} className="tabular-nums">
+                  {faltaBanco > 0 ? `Faltan ${fmtMXN(faltaBanco)}` : 'Todo cubierto'}
+                </Badge>
+              </div>
             }
           >
             <ProgressBar
@@ -585,9 +609,11 @@ export function PaymentsAndPdfsView({
                           </h3>
                           <Badge variant={sb.variant}>{sb.label}</Badge>
                           <Badge variant="slate">Periodo {rec.periodoCorte}</Badge>
-                          {rec.cicloProyectado && (
+                          {rec.validadoEstadoCuenta ? (
+                            <Badge variant="ok">Validado (Edo. cuenta)</Badge>
+                          ) : rec.cicloProyectado ? (
                             <Badge variant="info">Ciclo proyectado (corte día {rec.diaCorte})</Badge>
-                          )}
+                          ) : null}
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                           <span>
@@ -596,8 +622,13 @@ export function PaymentsAndPdfsView({
                               {fmtFechaLargaEs(rec.fechaLimiteISO)}
                             </strong>
                           </span>
-                          <span>Corte día {rec.diaCorte}</span>
-                          {rec.cicloProyectado && (
+                          <span>
+                            Corte:{' '}
+                            <strong className="text-slate-700 dark:text-slate-300">
+                              {rec.fechaCorteISO ? fmtFechaLargaEs(rec.fechaCorteISO) : `día ${rec.diaCorte}`}
+                            </strong>
+                          </span>
+                          {!rec.validadoEstadoCuenta && rec.cicloProyectado && (
                             <span className="text-sky-700 dark:text-sky-300">
                               (Notas tenía ciclo anterior; al subir PDF o pagar se actualiza)
                             </span>

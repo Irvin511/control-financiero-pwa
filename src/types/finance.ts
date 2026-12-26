@@ -7,6 +7,7 @@ export interface Tarjeta {
   total: number;
   enCurso?: number;
   notas: string;
+  validadoEstadoCuenta?: boolean;
 }
 
 export interface Categoria {
@@ -81,6 +82,7 @@ export interface RecordatorioPago {
   estadoCorte: string;
   notas: string;
   cicloProyectado?: boolean;
+  validadoEstadoCuenta?: boolean;
 }
 
 export interface DashboardKPIs {

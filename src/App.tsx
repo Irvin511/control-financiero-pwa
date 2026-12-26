@@ -40,7 +40,6 @@ import type {
 } from './types/finance';
 import { DEMO_DASHBOARD_DATA, DEMO_STATEMENTS_DATA } from './data/demoData';
 import {
-  clearLocalCaches,
   fetchDashboard,
   fetchStatements,
   isConfigReady,
@@ -64,6 +63,7 @@ import {
   postTicket,
   postUpdateTicket,
   postUploadStatement,
+  purgeAllRuntimeCaches,
   saveCachedCoach,
   saveCachedDashboard,
   saveCachedStatements,
@@ -183,8 +183,11 @@ export default function App() {
 
   // Sincronización en vivo desde Google Sheets
   const syncDashboard = useCallback(
-    async (cfgToUse: AppConfig = config) => {
+    async (cfgToUse: AppConfig = config, options?: { force?: boolean }) => {
       if (cfgToUse.demoMode) {
+        if (options?.force) {
+          setData(structuredClone(DEMO_DASHBOARD_DATA));
+        }
         setLastSyncedAt(new Date().toISOString());
         setSyncError(null);
         return;
@@ -193,7 +196,7 @@ export default function App() {
       setSyncing(true);
       setSyncError(null);
       try {
-        const live = await fetchDashboard(cfgToUse);
+        const live = await fetchDashboard(cfgToUse, options);
         setData(live);
         const ts = saveCachedDashboard(live);
         setLastSyncedAt(ts);
@@ -206,11 +209,50 @@ export default function App() {
     [config]
   );
 
-  // Sincronización en segundo plano al abrir
+  // Recarga forzada: purga cachés locales y de SW (Sheets/CSV) y vuelve a pedir datos frescos con _ts
+  const handleForceReloadData = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await purgeAllRuntimeCaches();
+      setLastSyncedAt(null);
+      if (config.demoMode) {
+        setData(structuredClone(DEMO_DASHBOARD_DATA));
+        setStatements(structuredClone(DEMO_STATEMENTS_DATA));
+        setLastSyncedAt(new Date().toISOString());
+        setSyncError(null);
+        showToast('ok', 'Caché purgado y datos recargados (Modo Demo actualizado).');
+        return;
+      }
+      if (!isConfigReady(config)) return;
+      const live = await fetchDashboard(config, { force: true });
+      setData(live);
+      const ts = saveCachedDashboard(live);
+      setLastSyncedAt(ts);
+      setSyncError(null);
+      if (statements) {
+        try {
+          const freshSt = await fetchStatements(config, statements.periodoActivo, { force: true });
+          setStatements(freshSt);
+          saveCachedStatements(freshSt);
+        } catch {
+          // Mantener tablero sincronizado aunque Drive falle temporalmente
+        }
+      }
+      showToast('ok', 'Caché purgado y datos actualizados en vivo desde Google Sheets.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al forzar recarga de datos.';
+      setSyncError(msg);
+      showToast('err', msg);
+    } finally {
+      setSyncing(false);
+    }
+  }, [config, showToast, statements]);
+
+  // Sincronización en segundo plano al abrir (sin caché HTTP)
   useEffect(() => {
     if (needsSetup || config.demoMode || !isConfigReady(config)) return;
     let cancelled = false;
-    fetchDashboard(config)
+    fetchDashboard(config, { force: true })
       .then((live) => {
         if (cancelled) return;
         setData(live);
@@ -1234,10 +1276,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => void syncDashboard(config)}
+              onClick={() => void handleForceReloadData()}
               disabled={syncing}
-              title="Recargar datos en vivo"
-              aria-label="Recargar datos"
+              title="Forzar recarga de datos en vivo (purgar caché)"
+              aria-label="Forzar recarga de datos"
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
             >
               <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin text-teal-600' : ''}`} />
@@ -1389,6 +1431,7 @@ export default function App() {
             onIdentifyPdf={handleIdentifyPdf}
             onSendEmailReminder={handleSendEmailReminder}
             onSyncGoogleTasks={handleSyncGoogleTasks}
+            onForceReload={handleForceReloadData}
           />
         )}
 
@@ -1402,11 +1445,12 @@ export default function App() {
             darkMode={darkMode}
             onToggleDarkMode={toggleDarkMode}
             onSaveConfig={handleSaveConfig}
-            onManualSync={() => syncDashboard(config)}
+            onManualSync={() => syncDashboard(config, { force: true })}
+            onForceReload={handleForceReloadData}
             onClearCache={() => {
-              clearLocalCaches();
+              void purgeAllRuntimeCaches();
               setLastSyncedAt(null);
-              showToast('ok', 'Caché local eliminado. Recarga para volver a sincronizar.');
+              showToast('ok', 'Caché local y de Service Worker purgados. Toca recargar para sincronizar.');
             }}
             onEditTicket={setEditingTicket}
             onRegisterRecurring={handleSubmitTicket}

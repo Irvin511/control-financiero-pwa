@@ -1,5 +1,20 @@
-const CACHE_NAME = 'cf-irvin-shell-v8';
+const CACHE_NAME = 'cf-irvin-shell-v9';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg'];
+
+function isDynamicDataRequest(url) {
+  const host = url.hostname.toLowerCase();
+  const full = url.href.toLowerCase();
+  return (
+    host.includes('script.google.com') ||
+    host.includes('googleusercontent.com') ||
+    host.includes('docs.google.com') ||
+    host.includes('sheets.googleapis.com') ||
+    full.includes('.csv') ||
+    full.includes('format=csv') ||
+    full.includes('gviz/tq') ||
+    full.includes('api=1')
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -17,18 +32,53 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('message', (event) => {
+  const msgType = event && event.data && event.data.type;
+  if (msgType === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (msgType === 'PURGE_DATA_CACHES') {
+    event.waitUntil(
+      caches.keys().then((keys) =>
+        Promise.all(
+          keys.map((key) =>
+            caches.open(key).then((cache) =>
+              cache.keys().then((requests) =>
+                Promise.all(
+                  requests
+                    .filter((req) => {
+                      try {
+                        return isDynamicDataRequest(new URL(req.url));
+                      } catch {
+                        return false;
+                      }
+                    })
+                    .map((req) => cache.delete(req))
+                )
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.hostname.includes('script.google.com') || url.hostname.includes('googleusercontent.com')) {
+  // Nunca cachear respuestas de Google Sheets, CSV o Apps Script: siempre red sin caché
+  if (isDynamicDataRequest(url)) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
     return;
   }
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((res) => {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put('./index.html', clone)).catch(() => {});
