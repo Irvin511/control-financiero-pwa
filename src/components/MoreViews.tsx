@@ -64,6 +64,7 @@ import {
 } from '../utils/format';
 import { loadRecurringList, saveRecurringList, testConnection } from '../services/api';
 import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
+import { BankLogo } from './ui/BankLogo';
 import { MonthCloseView } from './MonthCloseView';
 import { MsiCountdownCard } from './MsiCountdownCard';
 
@@ -448,8 +449,8 @@ export function MoreViews({
               onClick={() => onSelectSubTab(t.id)}
               className={`inline-flex items-center gap-1.5 shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
                 active
-                  ? 'bg-teal-700 text-white shadow-xs'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-teal-500'
+                  ? 'bg-gradient-to-r from-[#635bff] to-[#3b82f6] text-white shadow-sm shadow-indigo-500/25'
+                  : 'bg-white/95 dark:bg-slate-900 border border-[#0a2540]/10 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#635bff]'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -1241,14 +1242,17 @@ export function MoreViews({
             <div className="space-y-3">
               {apalancamiento.map((a) => (
                 <div key={a.nombre}>
-                  <div className="flex items-baseline justify-between gap-2 text-xs mb-1">
-                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {a.nombre}{' '}
-                      <span className="font-normal text-slate-500">
-                        (corte día {a.corte} · pago est. {a.dueTxt})
+                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                    <span className="inline-flex items-center gap-2 font-bold text-[#0a2540] dark:text-slate-100 truncate">
+                      <BankLogo tarjeta={a.nombre} size="xs" />
+                      <span className="truncate">
+                        {a.nombre}{' '}
+                        <span className="font-normal text-slate-500">
+                          (corte día {a.corte} · pago est. {a.dueTxt})
+                        </span>
                       </span>
                     </span>
-                    <span className="shrink-0 font-extrabold tabular-nums text-slate-900 dark:text-white">
+                    <span className="shrink-0 font-extrabold tabular-nums text-[#0a2540] dark:text-white">
                       ~{a.dias} días
                     </span>
                   </div>
@@ -1283,7 +1287,12 @@ export function MoreViews({
                     const enCurso = getEnCurso(t);
                     return (
                       <tr key={t.nombre}>
-                        <td className="py-2 pr-2 font-bold text-slate-900 dark:text-white whitespace-nowrap">{t.nombre}</td>
+                        <td className="py-2 pr-2 font-bold text-[#0a2540] dark:text-white whitespace-nowrap">
+                          <span className="inline-flex items-center gap-2">
+                            <BankLogo tarjeta={t.nombre} size="sm" />
+                            <span>{t.nombre}</span>
+                          </span>
+                        </td>
                         <td className="py-2 px-2 text-right tabular-nums text-slate-500">Día {t.corte}</td>
                         <td className="py-2 px-2 text-right tabular-nums text-slate-600 dark:text-slate-300">{fmtMXN(t.limite)}</td>
                         <td className="py-2 px-2 text-right tabular-nums">{fmtMXN(t.pagoCorte)}</td>

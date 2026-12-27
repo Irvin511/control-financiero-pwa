@@ -1,5 +1,22 @@
-const CACHE_NAME = 'cf-irvin-shell-v11';
-const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg'];
+const CACHE_NAME = 'cf-irvin-shell-v12';
+const APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.json',
+  './icon.svg',
+  './logos/amex.svg',
+  './logos/bbva.svg',
+  './logos/costco.svg',
+  './logos/falabella.svg',
+  './logos/hsbc.svg',
+  './logos/mercadopago.webp',
+  './logos/nu.svg',
+  './logos/openbank.svg',
+  './logos/plata.png',
+  './logos/rappi.svg',
+  './logos/viva.svg',
+  './logos/volaris.svg',
+];
 
 function isDynamicDataRequest(url) {
   const host = url.hostname.toLowerCase();

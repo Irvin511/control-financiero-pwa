@@ -1283,14 +1283,14 @@ export default function App() {
   }
 
   return (
-    <div className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24 lg:pb-10 ${privacyMode ? 'privacy-mode' : ''}`}>
+    <div className={`min-h-screen stripe-ocean-bg text-[#0a2540] dark:text-slate-100 pb-24 lg:pb-10 ${privacyMode ? 'privacy-mode' : ''}`}>
       {/* Header Sticky */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[#0a2540]/8 dark:border-slate-800/80 bg-white/80 dark:bg-[#0b1222]/85 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 h-15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <img src="./icon.svg" alt="Control Financiero" className="h-8 w-8 rounded-xl shadow-xs shrink-0" />
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-[#0a2540] dark:text-white truncate">
                 Control Financiero — Irvin Cano
               </h1>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1299,7 +1299,7 @@ export default function App() {
                     config.demoMode
                       ? 'bg-amber-500'
                       : syncError
-                      ? 'bg-red-500'
+                      ? 'bg-rose-500'
                       : 'bg-emerald-500'
                   }`}
                 />
@@ -1332,14 +1332,14 @@ export default function App() {
                   onClick={() => setMainTab(item.id)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer ${
                     active
-                      ? 'bg-teal-700 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-gradient-to-r from-[#635bff] to-[#3b82f6] text-white shadow-sm shadow-indigo-500/25'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-indigo-50/70 dark:hover:bg-slate-800'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
                   <span>{item.label}</span>
                   {item.badge ? (
-                    <span className="ml-0.5 rounded-full bg-red-500 px-1.5 py-0.2 text-[10px] text-white font-extrabold">
+                    <span className="ml-0.5 rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] text-white font-extrabold">
                       {item.badge}
                     </span>
                   ) : null}
@@ -1580,14 +1580,14 @@ export default function App() {
       {/* Navegación Inferior Móvil Fija (5 accesos obligatorios) */}
       <nav
         aria-label="Navegación móvil inferior"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/90 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md pb-safe"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#0a2540]/8 dark:border-slate-800 bg-white/90 dark:bg-[#0b1222]/92 backdrop-blur-md pb-safe shadow-[0_-4px_20px_rgba(10,37,64,0.06)]"
       >
         <div className="max-w-lg mx-auto grid grid-cols-5 items-end px-1 pt-1.5 pb-1">
           <button
             type="button"
             onClick={() => setMainTab('dashboard')}
             className={`flex flex-col items-center gap-0.5 py-1 text-[10.5px] font-bold transition cursor-pointer ${
-              mainTab === 'dashboard' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+              mainTab === 'dashboard' ? 'text-[#635bff] dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <LayoutDashboard className="h-5 w-5" />
@@ -1598,7 +1598,7 @@ export default function App() {
             type="button"
             onClick={() => setMainTab('diarios')}
             className={`flex flex-col items-center gap-0.5 py-1 text-[10.5px] font-bold transition cursor-pointer ${
-              mainTab === 'diarios' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+              mainTab === 'diarios' ? 'text-[#635bff] dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <CalendarDays className="h-5 w-5" />
@@ -1614,15 +1614,15 @@ export default function App() {
                 setMainTab('registrar');
               }}
               aria-label="Registrar movimiento"
-              className={`flex h-13 w-13 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-600 to-sky-600 text-white shadow-lg shadow-teal-700/30 active:scale-95 transition cursor-pointer ${
-                mainTab === 'registrar' ? 'ring-2 ring-teal-400 ring-offset-2 dark:ring-offset-slate-950' : ''
+              className={`flex h-13 w-13 items-center justify-center rounded-2xl bg-gradient-to-br from-[#635bff] via-[#3b82f6] to-[#00d4ff] text-white shadow-lg shadow-indigo-500/35 active:scale-95 transition cursor-pointer ${
+                mainTab === 'registrar' ? 'ring-2 ring-indigo-400 ring-offset-2 dark:ring-offset-slate-950' : ''
               }`}
             >
               <Plus className="h-7 w-7 stroke-[2.5]" />
             </button>
             <span
               className={`mt-1 text-[10.5px] font-bold ${
-                mainTab === 'registrar' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+                mainTab === 'registrar' ? 'text-[#635bff] dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               Registrar
@@ -1638,13 +1638,13 @@ export default function App() {
               }
             }}
             className={`relative flex flex-col items-center gap-0.5 py-1 text-[10.5px] font-bold transition cursor-pointer ${
-              mainTab === 'pagos_pdfs' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+              mainTab === 'pagos_pdfs' ? 'text-[#635bff] dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <div className="relative">
               <BellRing className="h-5 w-5" />
               {urgentesCount > 0 && (
-                <span className="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-extrabold text-white">
+                <span className="absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-extrabold text-white">
                   {urgentesCount}
                 </span>
               )}
@@ -1656,7 +1656,7 @@ export default function App() {
             type="button"
             onClick={() => setMainTab('mas')}
             className={`flex flex-col items-center gap-0.5 py-1 text-[10.5px] font-bold transition cursor-pointer ${
-              mainTab === 'mas' ? 'text-teal-700 dark:text-teal-400' : 'text-slate-500 dark:text-slate-400'
+              mainTab === 'mas' ? 'text-[#635bff] dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <Grid2x2 className="h-5 w-5" />

@@ -47,7 +47,7 @@ interface DashboardViewProps {
   onQuickPay: (prefill: PrefillPago) => void;
 }
 
-const DONUT_PALETTE = ['#0f766e', '#0284c7', '#f59e0b', '#f97316', '#10b981', '#6366f1', '#ec4899', '#64748b'];
+const DONUT_PALETTE = ['#635bff', '#00b4d8', '#0e9f6e', '#f59e0b', '#f97316', '#ec4899', '#3b82f6', '#64748b'];
 
 export function DashboardView({
   data,
@@ -275,6 +275,41 @@ export function DashboardView({
           </div>
         </div>
       )}
+
+      {/* Tarjeta Visual Hero — Formato 7 · Stripe Ocean */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#635bff] via-[#3b82f6] to-[#00d4ff] p-5 sm:p-6 text-white shadow-[0_14px_34px_rgba(99,91,255,0.28)]">
+        <div className="pointer-events-none absolute -right-14 -top-14 h-48 w-48 rounded-full bg-white/15 blur-xs" />
+        <div className="pointer-events-none absolute -left-10 -bottom-16 h-40 w-40 rounded-full bg-cyan-300/20 blur-md" />
+        <div className="relative flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-white/80">
+              Deuda Total · {data.tarjetas.length} Tarjetas Activas
+            </div>
+            <div className="mt-1 text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums">
+              {fmtMXN(metrics.totalDeuda)}
+            </div>
+            <div className="mt-1 text-xs text-white/85">
+              Uso global <strong className="tabular-nums">{metrics.utilizacion.toFixed(1)}%</strong> de{' '}
+              <span className="tabular-nums">{fmtMXN(metrics.totalLimite)}</span> · Disponible banco:{' '}
+              <strong className="tabular-nums">{fmtMXN(metrics.dispBanco)}</strong>
+            </div>
+          </div>
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3.5 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/80">Pagar este corte</div>
+              <div className="text-sm sm:text-base font-extrabold tabular-nums">{fmtMXN(metrics.pagoCorteTot)}</div>
+            </div>
+            <div className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/20 px-3.5 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/80">Saldo MSI</div>
+              <div className="text-sm sm:text-base font-extrabold tabular-nums">{fmtMXN(metrics.totalMSI)}</div>
+            </div>
+            <div
+              aria-hidden="true"
+              className="hidden sm:block h-7 w-10 rounded-md bg-gradient-to-br from-amber-200 via-yellow-300 to-amber-500 border border-white/40 shadow-xs shrink-0"
+            />
+          </div>
+        </div>
+      </div>
 
       {/* 6 KPIs Ejecutivos */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">

@@ -41,6 +41,7 @@ import {
   soportaNotificaciones,
 } from '../utils/format';
 import { Badge, ProgressBar, SectionCard } from './ui/Primitives';
+import { BankLogo } from './ui/BankLogo';
 import { CashFlow35View } from './CashFlow35View';
 
 interface PaymentsAndPdfsViewProps {
@@ -623,11 +624,13 @@ export function PaymentsAndPdfsView({
                     className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 ${sb.border} p-4 shadow-xs`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                            {rec.tarjeta}
-                          </h3>
+                      <div className="flex items-start gap-3 min-w-0">
+                        <BankLogo tarjeta={rec.tarjeta} size="md" className="mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-extrabold text-[#0a2540] dark:text-white">
+                              {rec.tarjeta}
+                            </h3>
                           <Badge variant={sb.variant}>{sb.label}</Badge>
                           <Badge variant="slate">Periodo {rec.periodoCorte}</Badge>
                           {rec.validadoEstadoCuenta ? (
@@ -655,6 +658,7 @@ export function PaymentsAndPdfsView({
                             </span>
                           )}
                         </div>
+                      </div>
                       </div>
 
                       <div className="text-left sm:text-right shrink-0">
@@ -1258,15 +1262,18 @@ export function PaymentsAndPdfsView({
                         : 'border-amber-200/80 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/15'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.tarjeta}</div>
-                      {item.cubierto && item.archivo ? (
-                        <div className="text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
-                          {item.archivo.name}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] text-amber-700 dark:text-amber-300">Falta subir PDF</div>
-                      )}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <BankLogo tarjeta={item.tarjeta} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#0a2540] dark:text-white truncate">{item.tarjeta}</div>
+                        {item.cubierto && item.archivo ? (
+                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
+                            {item.archivo.name}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300">Falta subir PDF</div>
+                        )}
+                      </div>
                     </div>
 
                     {item.cubierto && item.archivo ? (

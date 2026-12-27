@@ -29,6 +29,7 @@ import {
   parseISO,
 } from '../utils/format';
 import { Badge, KpiCard, SectionCard } from './ui/Primitives';
+import { BankLogo } from './ui/BankLogo';
 
 interface CashFlow35ViewProps {
   data: DashboardData;
@@ -277,8 +278,8 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
             <AreaChart data={simulation.chartPoints} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="cfGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#0f766e" stopOpacity={0.35} />
-                  <stop offset="95%" stopColor="#0f766e" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="#635bff" stopOpacity={0.35} />
+                  <stop offset="95%" stopColor="#00d4ff" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.22)" vertical={false} />
@@ -298,23 +299,23 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
                 }}
                 contentStyle={{ borderRadius: 12, border: '1px solid rgba(148,163,184,0.3)', fontSize: 12 }}
               />
-              <ReferenceLine y={0} stroke="#dc2626" strokeDasharray="4 4" strokeWidth={1.5} />
+              <ReferenceLine y={0} stroke="#e02d5f" strokeDasharray="4 4" strokeWidth={1.5} />
               <ReferenceLine y={3000} stroke="#f59e0b" strokeDasharray="3 3" strokeWidth={1.2} />
               <Area
                 type="monotone"
                 dataKey="saldo"
-                stroke="#0f766e"
+                stroke="#635bff"
                 strokeWidth={2.5}
                 fill="url(#cfGrad)"
-                dot={{ r: 3, fill: '#0f766e' }}
+                dot={{ r: 3, fill: '#635bff' }}
               />
             </AreaChart>
           </ResponsiveContainer>
         </div>
 
         <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800 dark:text-slate-100 mb-2">
-            <CalendarClock className="h-4 w-4 text-teal-600" />
+          <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#0a2540] dark:text-slate-100 mb-2">
+            <CalendarClock className="h-4 w-4 text-[#635bff]" />
             <span>Calendario de movimientos (desmarca cualquiera para simular)</span>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -325,18 +326,21 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
                   key={row.id}
                   className={`py-2.5 flex items-center justify-between gap-2.5 ${row.active ? '' : 'opacity-45'}`}
                 >
-                  <label className="flex items-start gap-2.5 min-w-0 cursor-pointer flex-1">
+                  <label className="flex items-center gap-2.5 min-w-0 cursor-pointer flex-1">
                     <input
                       type="checkbox"
                       checked={row.active}
                       onChange={() =>
                         setDisabledIds((prev) => ({ ...prev, [row.id]: !prev[row.id] }))
                       }
-                      className="mt-0.5 h-4 w-4 accent-teal-600 shrink-0 cursor-pointer"
+                      className="h-4 w-4 accent-[#635bff] shrink-0 cursor-pointer"
                     />
+                    {row.type === 'tdc' && row.tarjeta && (
+                      <BankLogo tarjeta={row.tarjeta} size="sm" />
+                    )}
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        <span className="text-xs font-bold text-[#0a2540] dark:text-white truncate">
                           {row.label}
                         </span>
                         {row.validado && <Badge variant="ok">Validado</Badge>}
