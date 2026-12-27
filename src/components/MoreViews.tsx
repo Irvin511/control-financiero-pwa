@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Award,
   Calculator,
+  CalendarCheck2,
   CheckCircle2,
   Copy,
   CreditCard,
@@ -42,7 +43,10 @@ import {
 } from 'recharts';
 import type {
   AppConfig,
+  CloseMonthPayload,
+  CloseMonthResult,
   DashboardData,
+  MonthCloseSnapshot,
   MoreSubTab,
   MovimientoContado,
   RecurringExpense,
@@ -60,6 +64,8 @@ import {
 } from '../utils/format';
 import { loadRecurringList, saveRecurringList, testConnection } from '../services/api';
 import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
+import { MonthCloseView } from './MonthCloseView';
+import { MsiCountdownCard } from './MsiCountdownCard';
 
 interface MoreViewsProps {
   data: DashboardData;
@@ -75,6 +81,8 @@ interface MoreViewsProps {
   onClearCache: () => void;
   onEditTicket: (ticket: MovimientoContado) => void;
   onRegisterRecurring: (payload: TicketPayload) => Promise<{ ok: boolean; message: string }>;
+  closingHistory: MonthCloseSnapshot[];
+  onCloseMonth: (payload: CloseMonthPayload) => Promise<CloseMonthResult>;
 }
 
 const DEFAULT_RECURRING: RecurringExpense[] = [
@@ -143,6 +151,7 @@ const DEFAULT_RECURRING: RecurringExpense[] = [
 const SUB_TABS: Array<{ id: MoreSubTab; label: string; icon: typeof Target }> = [
   { id: 'deudas', label: 'Deudas', icon: Target },
   { id: 'fijos', label: 'Fijos', icon: Repeat },
+  { id: 'cierre', label: 'Cierre', icon: CalendarCheck2 },
   { id: 'contado', label: 'Contado', icon: Receipt },
   { id: 'balance', label: 'Balance', icon: Scale },
   { id: 'snackpaws', label: 'SnackPaws', icon: PawPrint },
@@ -164,6 +173,8 @@ export function MoreViews({
   onClearCache,
   onEditTicket,
   onRegisterRecurring,
+  closingHistory,
+  onCloseMonth,
 }: MoreViewsProps) {
   const [contadoQuery, setContadoQuery] = useState('');
 
@@ -473,6 +484,8 @@ export function MoreViews({
               accent="teal"
             />
           </div>
+
+          <MsiCountdownCard data={data} />
 
           <SectionCard
             title="Cruce Patrimonio (PPR + Finsus) vs. Saldo MSI (12 meses)"
@@ -840,6 +853,17 @@ export function MoreViews({
             </div>
           </SectionCard>
         </div>
+      )}
+
+      {/* ============================================================
+          1.6. ASISTENTE DE CIERRE DE MES + HISTORIAL
+          ============================================================ */}
+      {activeSubTab === 'cierre' && (
+        <MonthCloseView
+          data={data}
+          closingHistory={closingHistory}
+          onExecuteCloseMonth={onCloseMonth}
+        />
       )}
 
       {/* ============================================================

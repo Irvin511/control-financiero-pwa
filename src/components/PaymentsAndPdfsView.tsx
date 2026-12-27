@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ import {
   soportaNotificaciones,
 } from '../utils/format';
 import { Badge, ProgressBar, SectionCard } from './ui/Primitives';
+import { CashFlow35View } from './CashFlow35View';
 
 interface PaymentsAndPdfsViewProps {
   data: DashboardData;
@@ -445,20 +447,32 @@ export function PaymentsAndPdfsView({
 
   return (
     <div className="space-y-4">
-      {/* Switcher Recordatorios / Estados de Cuenta PDF + Gemini */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/75 dark:bg-slate-900 p-1.5 border border-slate-200 dark:border-slate-800">
+      {/* Switcher Recordatorios / Flujo 35d / Estados de Cuenta PDF + Gemini */}
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-200/75 dark:bg-slate-900 p-1.5 border border-slate-200 dark:border-slate-800">
         <button
           type="button"
           onClick={() => setSubTab('recordatorios')}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs font-bold transition cursor-pointer ${
             subTab === 'recordatorios'
               ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-300 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <BellRing className="h-4 w-4" />
-          <span>Recordatorios de Pago</span>
+          <BellRing className="h-4 w-4 shrink-0" />
+          <span className="truncate">Pagos</span>
           {urgCount > 0 && <Badge variant="bad">{urgCount}</Badge>}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('flujo')}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs font-bold transition cursor-pointer ${
+            subTab === 'flujo'
+              ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-300 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <TrendingUp className="h-4 w-4 shrink-0" />
+          <span className="truncate">Flujo 35d</span>
         </button>
         <button
           type="button"
@@ -468,16 +482,23 @@ export function PaymentsAndPdfsView({
               void onRefreshStatements();
             }
           }}
-          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 text-xs font-bold transition cursor-pointer ${
             subTab === 'pdfs'
               ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-300 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
           }`}
         >
-          <FolderOpen className="h-4 w-4" />
-          <span>PDFs Drive + Gemini</span>
+          <FolderOpen className="h-4 w-4 shrink-0" />
+          <span className="truncate">PDFs Drive</span>
         </button>
       </div>
+
+      {/* ============================================================
+          MÓDULO 3B: FLUJO DE CAJA DÍA POR DÍA (PRÓXIMOS 35 DÍAS)
+          ============================================================ */}
+      {subTab === 'flujo' && (
+        <CashFlow35View data={data} recordatorios={recordatorios} onQuickPay={onQuickPay} />
+      )}
 
       {/* ============================================================
           MÓDULO 3: RECORDATORIOS DE PAGO INTELIGENTES

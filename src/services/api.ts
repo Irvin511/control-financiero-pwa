@@ -1,11 +1,14 @@
 import type {
   AppConfig,
   ApplyStatementExtractPayload,
+  CloseMonthPayload,
+  CloseMonthResult,
   DashboardData,
   FinancialCoachResult,
   GeminiStatementAnalysis,
   IdentifyStatementResult,
   IngresoPayload,
+  MonthCloseSnapshot,
   OfflineQueueItem,
   PagoPayload,
   ReceiptScanResult,
@@ -462,4 +465,32 @@ export async function postSyncGoogleTasks(
     tarjeta: data.tarjeta || '',
     diasAntes: data.diasAntes ?? 5,
   });
+}
+
+const CLOSING_HISTORY_KEY = 'cf_irvin_closing_history_v1';
+
+export function loadClosingHistory(): MonthCloseSnapshot[] {
+  try {
+    const raw = localStorage.getItem(CLOSING_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MonthCloseSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveClosingHistory(items: MonthCloseSnapshot[]): void {
+  try {
+    localStorage.setItem(CLOSING_HISTORY_KEY, JSON.stringify(items));
+  } catch {
+    // Ignorar
+  }
+}
+
+export async function postCloseMonth(
+  cfg: AppConfig,
+  data: CloseMonthPayload
+): Promise<CloseMonthResult> {
+  return gasPost<CloseMonthResult>(cfg, 'close_month', data);
 }

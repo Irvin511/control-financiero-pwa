@@ -19,12 +19,15 @@ import {
 import type {
   AppConfig,
   ApplyStatementExtractPayload,
+  CloseMonthPayload,
+  CloseMonthResult,
   DashboardData,
   FinancialCoachResult,
   GeminiStatementAnalysis,
   IdentifyStatementResult,
   IngresoPayload,
   MainNavTab,
+  MonthCloseSnapshot,
   MoreSubTab,
   MovimientoContado,
   OfflineQueueItem,
@@ -46,11 +49,13 @@ import {
   loadCachedCoach,
   loadCachedDashboard,
   loadCachedStatements,
+  loadClosingHistory,
   loadConfig,
   loadOfflineQueue,
   postAnalyzeReceipt,
   postAnalyzeStatement,
   postApplyStatementExtract,
+  postCloseMonth,
   postDeleteTicket,
   postEmailReminder,
   postEnsurePeriodFolder,
@@ -67,6 +72,7 @@ import {
   saveCachedCoach,
   saveCachedDashboard,
   saveCachedStatements,
+  saveClosingHistory,
   saveConfig,
   saveOfflineQueue,
 } from './services/api';
@@ -151,11 +157,12 @@ export default function App() {
   const [statementsLoading, setStatementsLoading] = useState<boolean>(false);
   const [statementsError, setStatementsError] = useState<string | null>(null);
 
-  // Editor rápido de tickets y Coach Financiero con Gemini
+  // Editor rápido de tickets, Coach Financiero con Gemini e Historial de Cierres Mensuales
   const [editingTicket, setEditingTicket] = useState<MovimientoContado | null>(null);
   const [coachResult, setCoachResult] = useState<FinancialCoachResult | null>(() => loadCachedCoach());
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
   const [coachError, setCoachError] = useState<string | null>(null);
+  const [closingHistory, setClosingHistory] = useState<MonthCloseSnapshot[]>(() => loadClosingHistory());
 
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -1165,6 +1172,106 @@ export default function App() {
     [config, recordatorios.length, showToast]
   );
 
+  // Combinar historial local con historial del backend Apps Script sin renders en cascada
+  const mergedClosingHistory = useMemo(() => {
+    const byPeriod = new Map<string, MonthCloseSnapshot>();
+    closingHistory.forEach((item) => byPeriod.set(item.periodo, item));
+    if (Array.isArray(data.historialCierres)) {
+      data.historialCierres.forEach((item) => byPeriod.set(item.periodo, item));
+    }
+    return Array.from(byPeriod.values()).sort((a, b) => b.periodo.localeCompare(a.periodo));
+  }, [closingHistory, data.historialCierres]);
+
+  useEffect(() => {
+    if (mergedClosingHistory.length > 0) {
+      saveClosingHistory(mergedClosingHistory);
+    }
+  }, [mergedClosingHistory]);
+
+  const handleCloseMonth = useCallback(
+    async (payload: CloseMonthPayload): Promise<CloseMonthResult> => {
+      if (config.demoMode) {
+        const tarjetas = data.tarjetas || [];
+        const deudaTotal = Math.round(tarjetas.reduce((s, t) => s + (Number(t.total) || 0), 0) * 100) / 100;
+        const saldoMSI = Math.round(tarjetas.reduce((s, t) => s + (Number(t.msi) || 0), 0) * 100) / 100;
+        const limiteTotal = tarjetas.reduce((s, t) => s + (Number(t.limite) || 0), 0);
+        const utilizacionPct = limiteTotal > 0 ? Math.round((deudaTotal / limiteTotal) * 1000) / 10 : 0;
+        const pagoUltimoCorte = Math.round(tarjetas.reduce((s, t) => s + (Number(t.pagoCorte) || 0), 0) * 100) / 100;
+        const snapshot: MonthCloseSnapshot = {
+          periodo: payload.periodoCierre,
+          closedAt: new Date().toISOString(),
+          tarjetasActivas: tarjetas.length,
+          deudaTotal,
+          saldoMSI,
+          utilizacionPct,
+          disponibleBanco: Number(data.kpis?.disponibleBanco) || 0,
+          futuroProteccion: Number(data.kpis?.futuroProteccion) || 0,
+          saldoSiVale: Number(data.kpis?.saldoSiVale) || 0,
+          pagoUltimoCorte,
+        };
+        const nextHistory = [snapshot, ...mergedClosingHistory.filter((h) => h.periodo !== snapshot.periodo)].sort((a, b) =>
+          b.periodo.localeCompare(a.periodo)
+        );
+        setClosingHistory(nextHistory);
+        saveClosingHistory(nextHistory);
+        if (payload.actualizarPeriodo) {
+          setData((prev) => ({
+            ...prev,
+            periodoCortesActivo: payload.periodoSiguiente,
+            historialCierres: nextHistory,
+          }));
+        }
+        const msg = `Simulado en Modo Demo: foto de ${payload.periodoCierre} guardada y mes avanzado a ${payload.periodoSiguiente}.`;
+        showToast('ok', msg);
+        return {
+          ok: true,
+          periodoCierre: payload.periodoCierre,
+          periodoSiguiente: payload.periodoSiguiente,
+          periodoActualizado: payload.actualizarPeriodo,
+          snapshot,
+          historialCierres: nextHistory,
+          message: msg,
+        };
+      }
+
+      try {
+        const res = await postCloseMonth(config, payload);
+        if (res.ok) {
+          if (Array.isArray(res.historialCierres) && res.historialCierres.length > 0) {
+            setClosingHistory(res.historialCierres);
+            saveClosingHistory(res.historialCierres);
+          } else if (res.snapshot) {
+            setClosingHistory((prev) => {
+              const next = [res.snapshot!, ...prev.filter((h) => h.periodo !== res.snapshot!.periodo)].sort((a, b) =>
+                b.periodo.localeCompare(a.periodo)
+              );
+              saveClosingHistory(next);
+              return next;
+            });
+          }
+          showToast('ok', res.message || `Cierre ${payload.periodoCierre} completado.`);
+          await purgeAllRuntimeCaches();
+          await syncDashboard(config, { force: true });
+          if (statements) {
+            void syncStatements(payload.periodoSiguiente);
+          }
+        }
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo ejecutar el cierre mensual en Google Sheets.';
+        showToast('err', msg);
+        return {
+          ok: false,
+          error: msg,
+          periodoCierre: payload.periodoCierre,
+          periodoSiguiente: payload.periodoSiguiente,
+          message: msg,
+        };
+      }
+    },
+    [config, data.kpis, data.tarjetas, mergedClosingHistory, showToast, statements, syncDashboard, syncStatements]
+  );
+
   if (needsSetup) {
     return (
       <SetupWizard
@@ -1454,6 +1561,8 @@ export default function App() {
             }}
             onEditTicket={setEditingTicket}
             onRegisterRecurring={handleSubmitTicket}
+            closingHistory={mergedClosingHistory}
+            onCloseMonth={handleCloseMonth}
           />
         )}
       </main>

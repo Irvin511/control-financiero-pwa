@@ -120,6 +120,8 @@ export interface DashboardData {
   cajitas: CajitaItem[];
   snackPaws: SnackPawsData;
   recordatorios?: RecordatorioPago[];
+  periodoCortesActivo?: string;
+  historialCierres?: MonthCloseSnapshot[];
   kpis: DashboardKPIs;
 }
 
@@ -374,6 +376,38 @@ export interface FinancialCoachResult {
   consejoMsi: string;
 }
 
+export interface MonthCloseSnapshot {
+  periodo: string;
+  closedAt: string;
+  tarjetasActivas: number;
+  deudaTotal: number;
+  saldoMSI: number;
+  utilizacionPct: number;
+  disponibleBanco: number;
+  futuroProteccion: number;
+  saldoSiVale: number;
+  pagoUltimoCorte: number;
+}
+
+export interface CloseMonthPayload {
+  periodoCierre: string;
+  periodoSiguiente: string;
+  actualizarPeriodo: boolean;
+  crearCarpetaDrive: boolean;
+}
+
+export interface CloseMonthResult {
+  ok: boolean;
+  error?: string;
+  periodoCierre: string;
+  periodoSiguiente: string;
+  periodoActualizado?: boolean;
+  carpetaUrl?: string;
+  snapshot?: MonthCloseSnapshot;
+  historialCierres?: MonthCloseSnapshot[];
+  message: string;
+}
+
 export interface PrefillPago {
   tarjeta: string;
   monto: number;
@@ -381,6 +415,6 @@ export interface PrefillPago {
 }
 
 export type MainNavTab = 'dashboard' | 'diarios' | 'registrar' | 'pagos_pdfs' | 'mas';
-export type MoreSubTab = 'deudas' | 'fijos' | 'contado' | 'balance' | 'snackpaws' | 'tarjetas' | 'ajustes';
+export type MoreSubTab = 'deudas' | 'fijos' | 'cierre' | 'contado' | 'balance' | 'snackpaws' | 'tarjetas' | 'ajustes';
 export type RegisterSubTab = 'ticket' | 'pago' | 'ingreso';
-export type PagosPdfsSubTab = 'recordatorios' | 'pdfs';
+export type PagosPdfsSubTab = 'recordatorios' | 'flujo' | 'pdfs';

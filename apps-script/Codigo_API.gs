@@ -405,6 +405,9 @@ function doPost(e) {
     if (action === 'sync_google_tasks') {
       return jsonResponse_(sincronizarTareasGoogleTasks(data));
     }
+    if (action === 'close_month') {
+      return jsonResponse_(cerrarYAvanzarMes(data));
+    }
 
     return jsonResponse_({ ok: false, error: 'Acción POST no reconocida: ' + action });
   } catch (err) {
@@ -788,6 +791,23 @@ function obtenerDatosWebApp() {
     var cuotasMesActual = msiPorMes[mesActualKey] || msiPorMes['2026-12'] || (msiMensual[0] ? msiMensual[0].monto : 0);
     var cuotasJun27 = msiPorMes['2027-06'] || 0;
 
+    var hojaCC = ss.getSheetByName('Calculos_Cortes');
+    var periodoCortesActivo = mesActualKey;
+    if (hojaCC) {
+      var rawPerCC = hojaCC.getRange('B2').getValue();
+      var parsedPerCC = fmtPeriodo_(rawPerCC, tz);
+      if (/^\d{4}-\d{2}$/.test(parsedPerCC)) periodoCortesActivo = parsedPerCC;
+    }
+
+    var historialCierres = [];
+    try {
+      var rawHist = PropertiesService.getScriptProperties().getProperty('HIST_CIERRE_JSON');
+      if (rawHist) {
+        var parsedHist = JSON.parse(rawHist);
+        if (Array.isArray(parsedHist)) historialCierres = parsedHist;
+      }
+    } catch (e) {}
+
     return JSON.parse(JSON.stringify({
       tarjetas: tarjetas,
       categorias: categorias,
@@ -803,6 +823,8 @@ function obtenerDatosWebApp() {
         categorias: snackCats
       },
       recordatorios: recordatorios,
+      periodoCortesActivo: periodoCortesActivo,
+      historialCierres: historialCierres,
       kpis: {
         cuotasDic: Math.round(cuotasMesActual * 100) / 100,
         periodoActual: mesActualKey,
@@ -2269,6 +2291,93 @@ function sincronizarTareasGoogleTasks(datos) {
     actualizadas: actualizadas,
     totalPendientes: pendientes.length,
     tareas: resumenTareas,
+    message: msg
+  };
+}
+
+function cerrarYAvanzarMes(datos) {
+  var periodoCierre = String((datos && datos.periodoCierre) || '').trim();
+  var periodoSiguiente = String((datos && datos.periodoSiguiente) || '').trim();
+  var actualizarPeriodo = (datos && datos.actualizarPeriodo === false) ? false : true;
+  var crearCarpetaDrive = (datos && datos.crearCarpetaDrive === false) ? false : true;
+
+  if (!/^\d{4}-\d{2}$/.test(periodoCierre) || !/^\d{4}-\d{2}$/.test(periodoSiguiente)) {
+    return { ok: false, error: 'Formato de periodo inválido. Usa YYYY-MM (ej. 2026-12 → 2027-01).' };
+  }
+
+  var snap = obtenerDatosWebApp();
+  if (snap && snap.error) return { ok: false, error: snap.error };
+
+  var totalDeuda = 0, totalMSI = 0, totalLimite = 0;
+  for (var i = 0; i < (snap.tarjetas || []).length; i++) {
+    totalDeuda += Number(snap.tarjetas[i].total) || 0;
+    totalMSI += Number(snap.tarjetas[i].msi) || 0;
+    totalLimite += Number(snap.tarjetas[i].limite) || 0;
+  }
+
+  var foto = {
+    periodo: periodoCierre,
+    closedAt: new Date().toISOString(),
+    tarjetasActivas: (snap.tarjetas || []).length,
+    deudaTotal: Math.round(totalDeuda * 100) / 100,
+    saldoMSI: Math.round(totalMSI * 100) / 100,
+    utilizacionPct: totalLimite > 0 ? Math.round((totalDeuda / totalLimite) * 1000) / 10 : 0,
+    disponibleBanco: Math.round((Number(snap.kpis && snap.kpis.disponibleBanco) || 0) * 100) / 100,
+    futuroProteccion: Math.round((Number(snap.kpis && snap.kpis.futuroProteccion) || 0) * 100) / 100,
+    saldoSiVale: Math.round((Number(snap.kpis && snap.kpis.saldoSiVale) || 0) * 100) / 100,
+    pagoUltimoCorte: Math.round((Number(snap.kpis && snap.kpis.pagoUltimoCorte) || 0) * 100) / 100
+  };
+
+  // 1. Guardar foto histórica en ScriptProperties (sin modificar estructura ni fórmulas del Sheet)
+  var props = PropertiesService.getScriptProperties();
+  var hist = [];
+  try {
+    var raw = props.getProperty('HIST_CIERRE_JSON');
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) hist = parsed;
+    }
+  } catch (e) {}
+  hist = hist.filter(function(h) { return h && h.periodo !== periodoCierre; });
+  hist.unshift(foto);
+  if (hist.length > 24) hist = hist.slice(0, 24);
+  props.setProperty('HIST_CIERRE_JSON', JSON.stringify(hist));
+
+  // 2. Avanzar Calculos_Cortes!$B$2 al siguiente periodo (preservando formato yyyy-mm y todas las fórmulas)
+  var periodoActualizado = false;
+  if (actualizarPeriodo) {
+    var ss = getSS_();
+    var hojaCC = ss.getSheetByName('Calculos_Cortes');
+    if (hojaCC) {
+      var cellB2 = hojaCC.getRange('B2');
+      if (!cellB2.getFormula()) {
+        var parts = periodoSiguiente.split('-').map(Number);
+        cellB2.setValue(new Date(parts[0], parts[1] - 1, 1));
+        cellB2.setNumberFormat('yyyy-mm');
+        periodoActualizado = true;
+      }
+    }
+  }
+
+  // 3. Crear subcarpeta YYYY-MM en Estados de Cuenta (Drive)
+  var carpetaUrl = '';
+  if (crearCarpetaDrive) {
+    var folder = obtenerOCrearSubcarpeta_(periodoSiguiente);
+    carpetaUrl = folder.getUrl();
+  }
+
+  var msg = 'Cierre ' + periodoCierre + ' guardado';
+  if (periodoActualizado) msg += ' · Calculos_Cortes actualizado a ' + periodoSiguiente;
+  if (carpetaUrl) msg += ' · Carpeta Drive ' + periodoSiguiente + ' lista.';
+
+  return {
+    ok: true,
+    periodoCierre: periodoCierre,
+    periodoSiguiente: periodoSiguiente,
+    periodoActualizado: periodoActualizado,
+    carpetaUrl: carpetaUrl,
+    snapshot: foto,
+    historialCierres: hist,
     message: msg
   };
 }
