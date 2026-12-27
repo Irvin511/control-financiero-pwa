@@ -10,20 +10,20 @@ interface BankLogoSpec {
 function resolveBankLogo(tarjeta: string): BankLogoSpec | null {
   const s = (tarjeta || '').toLowerCase();
 
-  // Vexi Amex -> Logo oficial de American Express (NO usar logo Vexi)
-  if (s.includes('amex') || s.includes('vexi') || s.includes('american express')) {
-    return {
-      src: './logos/amex.svg',
-      alt: 'American Express',
-      bgClass: 'bg-[#016fd0] border-[#016fd0]/30',
-      imgClass: 'h-full w-full object-cover',
-    };
-  }
   if (s.includes('costco') || s.includes('banamex')) {
     return {
       src: './logos/banamex_app.png',
       alt: 'Costco Banamex',
       bgClass: 'bg-[#003c46] border-slate-200/60 dark:border-slate-700',
+      imgClass: 'h-full w-full object-cover',
+    };
+  }
+  // Vexi Amex -> Logo oficial de American Express (NO usar logo Vexi; \bamex\b evita choque con banamex)
+  if (/\bamex\b/.test(s) || s.includes('vexi') || s.includes('american express')) {
+    return {
+      src: './logos/amex.svg',
+      alt: 'American Express',
+      bgClass: 'bg-[#016fd0] border-[#016fd0]/30',
       imgClass: 'h-full w-full object-cover',
     };
   }
