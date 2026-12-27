@@ -17,7 +17,6 @@ export const DEMO_DASHBOARD_DATA: DashboardData = {
       notas: 'Corte 21-dic-2026 | Límite pago 04-ene-2027 | Estado: Conciliado/Validado | Pago s/i: $6,025.35 | Mínimo: $852.43',
       validadoEstadoCuenta: true,
     },
-    { nombre: 'Banamex Oro (8773)', corte: 6, limite: 34500, pagoCorte: 0, msi: 166.23, total: 166.23, enCurso: 0, notas: 'Corte 06-nov-2026 | Límite pago 26-nov-2026' },
     { nombre: 'Vexi Amex (7032)', corte: 3, limite: 24000, pagoCorte: 2441.79, msi: 743.57, total: 4442.16, enCurso: 1256.8, notas: 'Corte 03-nov-2026 | Límite pago 18-nov-2026' },
     { nombre: 'RappiCard (8710)', corte: 6, limite: 44000, pagoCorte: 0, msi: 0, total: 414.7, enCurso: 414.7, notas: 'Corte 06-nov-2026 | Límite pago 26-nov-2026' },
     { nombre: 'Nu Oro (0211)', corte: 3, limite: 17800, pagoCorte: 1112, msi: 0, total: 1112, enCurso: 0, notas: 'Corte 03-nov-2026 | Límite pago 17-nov-2026' },

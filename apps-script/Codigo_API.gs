@@ -1518,7 +1518,7 @@ function identificarEstadoCuentaGemini(datos) {
     modelo: modeloUsado,
     message: tarjetaMatch
       ? 'Identificado como ' + tarjetaMatch + (renamed ? ' y ordenado como ' + finalName : '') + '.'
-      : 'No se pudo identificar a cuál de tus 13 tarjetas corresponde ' + oldName + '.'
+      : 'No se pudo identificar a cuál de tus ' + tarjetasActivas.length + ' tarjetas activas corresponde ' + oldName + '.'
   };
 }
 

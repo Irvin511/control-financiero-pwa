@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cf-irvin-shell-v9';
+const CACHE_NAME = 'cf-irvin-shell-v10';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg'];
 
 function isDynamicDataRequest(url) {

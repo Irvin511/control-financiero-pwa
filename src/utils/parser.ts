@@ -63,8 +63,7 @@ const SMART_CATEGORY_RULES: Array<{ k: string[]; cat: string; amb?: 'Personal' |
 ];
 
 const CARD_RULES: Array<{ k: string[]; name: string }> = [
-  { k: ['costco', '8749'], name: 'Costco Banamex (8749)' },
-  { k: ['banamex oro', 'oro banamex', 'banamex', '8773'], name: 'Banamex Oro (8773)' },
+  { k: ['costco', 'banamex', '8749'], name: 'Costco Banamex (8749)' },
   { k: ['hsbc zero', 'zero', '8553'], name: 'HSBC Zero (8553)' },
   { k: ['hsbc viva', 'viva', '2806'], name: 'HSBC Viva (2806)' },
   { k: ['invex', 'volaris', '7074'], name: 'Volaris INVEX 0 (7074)' },

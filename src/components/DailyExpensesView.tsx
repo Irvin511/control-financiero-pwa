@@ -509,7 +509,7 @@ export function DailyExpensesView({ data, onEditTicket }: DailyExpensesViewProps
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <SectionCard
           title="Gasto Semanal por Tarjeta y Método"
-          subtitle="Las 13 tarjetas activas + Efectivo / Débito + Sí Vale (Vales)"
+          subtitle={`Las ${(data.tarjetas || []).length} tarjetas activas + Efectivo / Débito + Sí Vale (Vales)`}
         >
           <div className="overflow-x-auto -mx-2 px-2">
             <table className="w-full text-xs">
