@@ -67,6 +67,8 @@ import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
 import { BankLogo } from './ui/BankLogo';
 import { MonthCloseView } from './MonthCloseView';
 import { MsiCountdownCard } from './MsiCountdownCard';
+import { FinsusEmergencyCard } from './FinsusEmergencyCard';
+import { CardStrategyCard } from './CardStrategyCard';
 
 interface MoreViewsProps {
   data: DashboardData;
@@ -984,6 +986,8 @@ export function MoreViews({
               ))}
             </div>
           </SectionCard>
+
+          <FinsusEmergencyCard data={data} onRegisterTransfer={onRegisterRecurring} />
         </div>
       )}
 
@@ -1265,6 +1269,8 @@ export function MoreViews({
               ))}
             </div>
           </SectionCard>
+
+          <CardStrategyCard data={data} />
 
           <SectionCard title={`Estado de tus ${data.tarjetas.length} Tarjetas`}>
             <div className="overflow-x-auto -mx-2 px-2">

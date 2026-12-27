@@ -35,6 +35,7 @@ import {
   NOMINA_PROMEDIO_MENSUAL,
 } from '../utils/format';
 import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
+import { SundayReviewCard } from './SundayReviewCard';
 
 interface DashboardViewProps {
   data: DashboardData;
@@ -310,6 +311,12 @@ export function DashboardView({
           </div>
         </div>
       </div>
+
+      <SundayReviewCard
+        data={data}
+        recordatorios={recordatorios}
+        onGoToReminders={onGoToReminders}
+      />
 
       {/* 6 KPIs Ejecutivos */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">

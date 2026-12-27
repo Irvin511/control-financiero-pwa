@@ -1,21 +1,23 @@
-const CACHE_NAME = 'cf-irvin-shell-v12';
+const CACHE_NAME = 'cf-irvin-shell-v13';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
   './logos/amex.svg',
-  './logos/bbva.svg',
-  './logos/costco.svg',
-  './logos/falabella.svg',
-  './logos/hsbc.svg',
-  './logos/mercadopago.webp',
-  './logos/nu.svg',
-  './logos/openbank.svg',
-  './logos/plata.png',
-  './logos/rappi.svg',
   './logos/viva.svg',
-  './logos/volaris.svg',
+  './logos/hsbc_mx.png',
+  './logos/banamex_app.png',
+  './logos/nu_app.png',
+  './logos/invex_now.png',
+  './logos/fcredit_app.png',
+  './logos/mp_app.png',
+  './logos/rappi_app.png',
+  './logos/bbva_app.png',
+  './logos/plata_app.png',
+  './logos/openbank_app.png',
+  './logos/finsus_app.png',
+  './logos/sivale_app.png',
 ];
 
 function isDynamicDataRequest(url) {

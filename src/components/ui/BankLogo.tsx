@@ -1,4 +1,4 @@
-import { CreditCard, Banknote, Ticket } from 'lucide-react';
+import { CreditCard, Banknote } from 'lucide-react';
 
 interface BankLogoSpec {
   src: string;
@@ -10,7 +10,7 @@ interface BankLogoSpec {
 function resolveBankLogo(tarjeta: string): BankLogoSpec | null {
   const s = (tarjeta || '').toLowerCase();
 
-  // Vexi Amex -> Logo oficial de American Express (a petición de Irvin)
+  // Vexi Amex -> Logo oficial de American Express (NO usar logo Vexi)
   if (s.includes('amex') || s.includes('vexi') || s.includes('american express')) {
     return {
       src: './logos/amex.svg',
@@ -19,51 +19,59 @@ function resolveBankLogo(tarjeta: string): BankLogoSpec | null {
       imgClass: 'h-full w-full object-cover',
     };
   }
+  if (s.includes('costco') || s.includes('banamex')) {
+    return {
+      src: './logos/banamex_app.png',
+      alt: 'Costco Banamex',
+      bgClass: 'bg-[#003c46] border-slate-200/60 dark:border-slate-700',
+      imgClass: 'h-full w-full object-cover',
+    };
+  }
   if (s.includes('volaris') || s.includes('invex')) {
     return {
-      src: './logos/volaris.svg',
+      src: './logos/invex_now.png',
       alt: 'Volaris INVEX',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[78%] w-[78%] object-contain',
+      bgClass: 'bg-[#5c164e] border-slate-200/60 dark:border-slate-700',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('bbva')) {
     return {
-      src: './logos/bbva.svg',
-      alt: 'BBVA',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[62%] w-[82%] object-contain',
+      src: './logos/bbva_app.png',
+      alt: 'BBVA MX',
+      bgClass: 'bg-[#001a99] border-slate-200/60 dark:border-slate-700',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('mercado pago') || s.includes('mercadopago')) {
     return {
-      src: './logos/mercadopago.webp',
+      src: './logos/mp_app.png',
       alt: 'Mercado Pago',
       bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[86%] w-[86%] object-contain',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('rappi')) {
     return {
-      src: './logos/rappi.svg',
+      src: './logos/rappi_app.png',
       alt: 'RappiCard',
       bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[76%] w-[84%] object-contain',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('nu ') || s.startsWith('nu') || s.includes('nubank')) {
     return {
-      src: './logos/nu.svg',
+      src: './logos/nu_app.png',
       alt: 'Nu',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[62%] w-[78%] object-contain',
+      bgClass: 'bg-[#820ad1] border-purple-500/30',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('plata')) {
     return {
-      src: './logos/plata.png',
-      alt: 'Banco Plata',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
+      src: './logos/plata_app.png',
+      alt: 'Plata Card',
+      bgClass: 'bg-[#ff5a1f] border-orange-500/30',
       imgClass: 'h-full w-full object-cover',
     };
   }
@@ -77,34 +85,42 @@ function resolveBankLogo(tarjeta: string): BankLogoSpec | null {
   }
   if (s.includes('hsbc')) {
     return {
-      src: './logos/hsbc.svg',
-      alt: 'HSBC',
+      src: './logos/hsbc_mx.png',
+      alt: 'HSBC México',
       bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[72%] w-[86%] object-contain',
+      imgClass: 'h-full w-full object-cover',
     };
   }
-  if (s.includes('f_credit') || s.includes('falabella')) {
+  if (s.includes('f_credit') || s.includes('fcredit')) {
     return {
-      src: './logos/falabella.svg',
-      alt: 'Falabella',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[74%] w-[84%] object-contain',
+      src: './logos/fcredit_app.png',
+      alt: 'F_Credit',
+      bgClass: 'bg-black border-slate-700',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   if (s.includes('openbank')) {
     return {
-      src: './logos/openbank.svg',
-      alt: 'Openbank',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[62%] w-[86%] object-contain',
+      src: './logos/openbank_app.png',
+      alt: 'Openbank MX',
+      bgClass: 'bg-[#111111] border-slate-700',
+      imgClass: 'h-full w-full object-cover',
     };
   }
-  if (s.includes('costco')) {
+  if (s.includes('finsus')) {
     return {
-      src: './logos/costco.svg',
-      alt: 'Costco Banamex',
-      bgClass: 'bg-white border-slate-200/90 dark:border-slate-700',
-      imgClass: 'h-[64%] w-[88%] object-contain',
+      src: './logos/finsus_app.png',
+      alt: 'Finsus',
+      bgClass: 'bg-[#121629] border-slate-700',
+      imgClass: 'h-full w-full object-cover',
+    };
+  }
+  if (s.includes('vale')) {
+    return {
+      src: './logos/sivale_app.png',
+      alt: 'Up Sí Vale',
+      bgClass: 'bg-[#f97316] border-orange-400/40',
+      imgClass: 'h-full w-full object-cover',
     };
   }
   return null;
@@ -148,16 +164,6 @@ export function BankLogo({
         title={tarjeta}
       >
         <Banknote className="h-4 w-4" />
-      </span>
-    );
-  }
-  if (lower.includes('vale')) {
-    return (
-      <span
-        className={`inline-flex shrink-0 items-center justify-center rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 ${sz} ${className}`}
-        title={tarjeta}
-      >
-        <Ticket className="h-4 w-4" />
       </span>
     );
   }

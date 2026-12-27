@@ -627,6 +627,39 @@ export function RegisterView({
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  const nomina = 19094.26;
+                  const meta30 = nomina * 0.3;
+                  const cuotasBase = Number(data.kpis?.cuotasDic) || 0;
+                  const nuevaCuota = monto && Number(monto) > 0 && plazo > 0 ? Number(monto) / plazo : 0;
+                  const cuotasDespues = cuotasBase + nuevaCuota;
+                  const pctActual = (cuotasBase / nomina) * 100;
+                  const pctDespues = (cuotasDespues / nomina) * 100;
+                  const exceso = cuotasDespues > meta30;
+                  return (
+                    <div className="mt-2.5 rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40 p-3 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-extrabold text-amber-900 dark:text-amber-200">
+                          Freno MSI · Regla del 30% de tu nómina
+                        </span>
+                        <Badge variant={exceso ? 'bad' : 'ok'} className="tabular-nums">
+                          {pctActual.toFixed(0)}% → {pctDespues.toFixed(0)}% (meta ≤30%)
+                        </Badge>
+                      </div>
+                      <p className="text-[11.5px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                        Hoy tus MSI suman <strong className="tabular-nums">{fmtMXN(cuotasBase)}/mes</strong> (meta sana ≤{' '}
+                        <strong className="tabular-nums">{fmtMXN(meta30)}/mes</strong>).
+                        {nuevaCuota > 0 && (
+                          <>
+                            {' '}Esta compra añade <strong className="tabular-nums">+{fmtMXN(nuevaCuota)}/mes</strong> durante{' '}
+                            <strong>{plazo} meses</strong> (total <strong className="tabular-nums">{fmtMXN(cuotasDespues)}/mes</strong>).
+                          </>
+                        )}{' '}
+                        No te bloquea: si de verdad la necesitas, confirma abajo y se guarda normal.
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
