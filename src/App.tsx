@@ -1288,7 +1288,7 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-[#0a2540]/8 dark:border-slate-800/80 bg-white/80 dark:bg-[#0b1222]/85 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 h-15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img src="./icon.svg" alt="Control Financiero" className="h-8 w-8 rounded-xl shadow-xs shrink-0" />
+            <img src="./icon-192.png" alt="Control Financiero" className="h-8 w-8 rounded-xl shadow-xs shrink-0" />
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-[#0a2540] dark:text-white truncate">
                 Control Financiero — Irvin Cano

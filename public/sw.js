@@ -1,9 +1,11 @@
-const CACHE_NAME = 'cf-irvin-shell-v14';
+const CACHE_NAME = 'cf-irvin-shell-v15';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
-  './icon.svg',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
   './logos/amex.svg',
   './logos/viva.svg',
   './logos/hsbc_mx.png',
