@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:statusBarColor">@color/stripe_ocean_primary</item>
+        <item name="android:windowBackground">@color/stripe_ocean_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,73 @@
+name: Build Android APK (Finanzas IC)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build release APK
+        working-directory: android-app
+        run: gradle assembleRelease --no-daemon
+
+      - name: Sign release APK
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -storepass finanzas2026 \
+            -keypass finanzas2026 \
+            -alias finanzasic \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Irvin Cano, OU=Finanzas, O=Personal, L=Mexico, S=CDMX, C=MX"
+
+          UNSIGNED="android-app/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="ControlFinanciero-aligned.apk"
+          SIGNED="ControlFinanciero-IrvinCano.apk"
+
+          "$BUILD_TOOLS_DIR/zipalign" -p -f -v 4 "$UNSIGNED" "$ALIGNED"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks release.keystore \
+            --ks-pass pass:finanzas2026 \
+            --ks-key-alias finanzasic \
+            --key-pass pass:finanzas2026 \
+            --out "$SIGNED" "$ALIGNED"
+          "$BUILD_TOOLS_DIR/apksigner" verify "$SIGNED"
+          ls -lh "$SIGNED"
+
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="apk-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ControlFinanciero-IrvinCano.apk --clobber
+          else
+            gh release create "$TAG" ControlFinanciero-IrvinCano.apk \
+              --title "Finanzas IC — App Android (.apk)" \
+              --notes "App Android oficial de Control Financiero — Irvin Cano con ícono Glass Card sin insignia de Chrome. Se actualiza en vivo automáticamente."
+          fi

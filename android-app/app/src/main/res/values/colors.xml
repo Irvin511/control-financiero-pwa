@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#4F46E5</color>
+    <color name="stripe_ocean_primary">#635BFF</color>
+    <color name="stripe_ocean_bg">#F6F9FC</color>
+</resources>
