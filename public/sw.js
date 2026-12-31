@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cf-irvin-shell-v17';
+const CACHE_NAME = 'cf-irvin-shell-v18';
 const APP_SHELL = [
   './',
   './index.html',

@@ -50,7 +50,7 @@ export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergenc
         fecha: hoyLocalISO(),
         tarjeta: 'Efectivo / Débito',
         concepto: `Transferencia Finsus (${pctRatchet}% MSI liberado ${stats.mesRef})`,
-        categoria: 'Finsus',
+        categoria: 'Inversión Finsus (SOFIPO)',
         cajita: 'Futuro y Protección',
         monto: stats.aporteSugerido,
         tipoPago: 'Transferencia',
