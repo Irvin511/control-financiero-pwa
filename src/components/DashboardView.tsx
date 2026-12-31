@@ -37,6 +37,7 @@ import {
 import { Badge, KpiCard, ProgressBar, SectionCard } from './ui/Primitives';
 import { SundayReviewCard } from './SundayReviewCard';
 import { BudgetAlertsCard } from './BudgetAlertsCard';
+import { MonthCompareCard } from './MonthCompareCard';
 
 interface DashboardViewProps {
   data: DashboardData;
@@ -320,6 +321,8 @@ export function DashboardView({
       />
 
       <BudgetAlertsCard data={data} />
+
+      <MonthCompareCard data={data} />
 
       {/* 6 KPIs Ejecutivos */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">

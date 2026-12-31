@@ -70,6 +70,7 @@ import { MsiCountdownCard } from './MsiCountdownCard';
 import { FinsusEmergencyCard } from './FinsusEmergencyCard';
 import { CardStrategyCard } from './CardStrategyCard';
 import { CardSpendBreakdownCard } from './CardSpendBreakdownCard';
+import { Savings2027Card } from './Savings2027Card';
 
 interface MoreViewsProps {
   data: DashboardData;
@@ -987,6 +988,8 @@ export function MoreViews({
               ))}
             </div>
           </SectionCard>
+
+          <Savings2027Card data={data} />
 
           <FinsusEmergencyCard data={data} onRegisterTransfer={onRegisterRecurring} />
         </div>
