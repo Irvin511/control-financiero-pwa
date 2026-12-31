@@ -904,30 +904,38 @@ function registrarTicket(datos) {
     }
   }
   var ambito = datos.ambito || 'Personal';
-  var prefijo = datos.prefijo || (ambito === 'Negocio - SnackPaws' ? 'TCK-SP-' : (datos.tipoPago === 'MSI' ? 'TCK-MSI-' : 'TCK-'));
+  var esDevolucion = Boolean(datos.esDevolucion) || (parseFloat(datos.monto) || 0) < 0;
+  var prefijo = datos.prefijo || (esDevolucion ? 'DEV-' : (ambito === 'Negocio - SnackPaws' ? 'TCK-SP-' : (datos.tipoPago === 'MSI' ? 'TCK-MSI-' : 'TCK-')));
   var idTicket = prefijo + Math.floor(100000 + Math.random() * 900000);
-  var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
-  if (monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
-  var plazo = datos.tipoPago === 'MSI' ? (parseInt(datos.plazo, 10) || 1) : 1;
+  var rawMonto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
+  var monto = esDevolucion ? -Math.abs(rawMonto) : rawMonto;
+  if (!esDevolucion && monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+  if (esDevolucion && monto >= 0) return { ok: false, error: 'El monto de la devolución debe ser mayor a 0.' };
+  var tipoFinal = esDevolucion ? 'Contado' : (datos.tipoPago || 'Contado');
+  var plazo = (!esDevolucion && tipoFinal === 'MSI') ? (parseInt(datos.plazo, 10) || 1) : 1;
   var fecha = String(datos.fecha || Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone() || 'America/Mexico_City', 'yyyy-MM-dd')).slice(0, 10);
   var periodoCorte = datos.periodoCorte || calcularPeriodoCorte(fecha, diaCorte);
+  var notasFinal = String(datos.notas || '').trim();
+  if (esDevolucion && notasFinal.toLowerCase().indexOf('devoluci') === -1 && notasFinal.toLowerCase().indexOf('reembolso') === -1) {
+    notasFinal = ('[Devolución / Reembolso TDC] ' + notasFinal).trim();
+  }
 
   hojaTickets.appendRow([
     idTicket, fecha, datos.tarjeta, datos.concepto, datos.categoria,
-    monto, datos.tipoPago, plazo, periodoCorte, datos.cajita || 'Otros',
-    datos.notas || '', '', ambito
+    monto, tipoFinal, plazo, periodoCorte, datos.cajita || 'Otros',
+    notasFinal, '', ambito
   ]);
 
-  if (datos.tipoPago === 'MSI' && plazo > 1 && hojaMSI) {
+  if (!esDevolucion && tipoFinal === 'MSI' && plazo > 1 && hojaMSI) {
     var cuota = Math.round((monto / plazo) * 100) / 100;
     for (var m = 0; m < plazo; m++) {
       hojaMSI.appendRow([
         idTicket, datos.tarjeta, datos.concepto, (m + 1) + ' de ' + plazo,
-        cuota, sumarMeses(periodoCorte, m), 'Pendiente', datos.cajita || 'Deudas y MSI', datos.notas || ''
+        cuota, sumarMeses(periodoCorte, m), 'Pendiente', datos.cajita || 'Deudas y MSI', notasFinal
       ]);
     }
   }
-  return { ok: true, idTicket: idTicket, periodoCorte: periodoCorte, ambito: ambito };
+  return { ok: true, idTicket: idTicket, periodoCorte: periodoCorte, ambito: ambito, esDevolucion: esDevolucion };
 }
 
 function editarTicket(datos) {
@@ -940,7 +948,10 @@ function editarTicket(datos) {
   if (!idBuscar) return { ok: false, error: 'Falta ID del ticket a editar.' };
 
   var monto = Math.round((parseFloat(datos.monto) || 0) * 100) / 100;
-  if (monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+  var esDevId = idBuscar.indexOf('DEV-') === 0;
+  if (!esDevId && monto <= 0) return { ok: false, error: 'El monto debe ser mayor a 0.' };
+  if (esDevId && monto === 0) return { ok: false, error: 'El monto no puede ser 0.' };
+  if (esDevId && monto > 0) monto = -monto;
 
   var dataTk = hojaTickets.getDataRange().getValues();
   for (var i = 1; i < dataTk.length; i++) {

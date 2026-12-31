@@ -304,6 +304,7 @@ export interface TicketPayload {
   tipoPago: 'Contado' | 'MSI' | 'Transferencia' | 'Efectivo';
   plazo: number;
   notas: string;
+  esDevolucion?: boolean;
 }
 
 export interface PagoPayload {

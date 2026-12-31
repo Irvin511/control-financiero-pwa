@@ -69,6 +69,7 @@ import { MonthCloseView } from './MonthCloseView';
 import { MsiCountdownCard } from './MsiCountdownCard';
 import { FinsusEmergencyCard } from './FinsusEmergencyCard';
 import { CardStrategyCard } from './CardStrategyCard';
+import { CardSpendBreakdownCard } from './CardSpendBreakdownCard';
 
 interface MoreViewsProps {
   data: DashboardData;
@@ -1103,6 +1104,8 @@ export function MoreViews({
           ============================================================ */}
       {activeSubTab === 'tarjetas' && (
         <div className="space-y-4">
+          <CardSpendBreakdownCard data={data} />
+
           {apalancamiento[0] && (
             <div className="rounded-2xl border border-teal-200 dark:border-teal-800 bg-gradient-to-br from-emerald-50 to-sky-50 dark:from-teal-950/60 dark:to-sky-950/50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">

@@ -80,6 +80,7 @@ export function RegisterView({
   }, []);
 
   const [ambito, setAmbito] = useState<'Personal' | 'Negocio - SnackPaws'>('Personal');
+  const [esDevolucion, setEsDevolucion] = useState<boolean>(false);
   const [fecha, setFecha] = useState(hoyLocalISO());
   const [tarjeta, setTarjeta] = useState(data.tarjetas[0]?.nombre || 'BBVA Azul (7114)');
   const [concepto, setConcepto] = useState('');
@@ -90,6 +91,15 @@ export function RegisterView({
   const [plazo, setPlazo] = useState<number>(12);
   const [notas, setNotas] = useState('');
   const [smartBadge, setSmartBadge] = useState<string | null>(null);
+  const [customRules, setCustomRules] = useState<Record<string, { categoria: string; cajita: string; ambito: 'Personal' | 'Negocio - SnackPaws' }>>(() => {
+    try {
+      const raw = localStorage.getItem('cf_irvin_cat_rules_v1');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [ruleSavedNotice, setRuleSavedNotice] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [ticketBusy, setTicketBusy] = useState(false);
   const [ticketFeedback, setTicketFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -199,8 +209,43 @@ export function RegisterView({
     }
   };
 
+  const findCustomRule = (text: string) => {
+    const clean = text.trim().toLowerCase();
+    if (!clean) return null;
+    for (const [kw, rule] of Object.entries(customRules)) {
+      if (kw && clean.includes(kw)) return rule;
+    }
+    return null;
+  };
+
+  const handleSaveCustomRule = () => {
+    const key = concepto.trim().toLowerCase().split(/\s+/).slice(0, 2).join(' ');
+    if (key.length < 2) return;
+    const next = { ...customRules, [key]: { categoria, cajita, ambito } };
+    setCustomRules(next);
+    try {
+      localStorage.setItem('cf_irvin_cat_rules_v1', JSON.stringify(next));
+    } catch {
+      // Ignorar
+    }
+    setRuleSavedNotice(`Regla guardada: «${key}» → ${categoria}`);
+    setTimeout(() => setRuleSavedNotice(null), 3500);
+  };
+
   const handleConceptoChange = (val: string) => {
     setConcepto(val);
+    if (val.trim().length < 2) {
+      setSmartBadge(null);
+      return;
+    }
+    const custom = findCustomRule(val);
+    if (custom) {
+      setAmbito(custom.ambito);
+      setCategoria(custom.categoria);
+      setCajita(custom.cajita);
+      setSmartBadge(`${custom.categoria} (tu regla)`);
+      return;
+    }
     if (val.trim().length < 3) {
       setSmartBadge(null);
       return;
@@ -230,7 +275,10 @@ export function RegisterView({
     const found = (data.categorias || []).find((c) => c.categoria === catName);
     if (found) {
       setCajita(found.cajita);
-      if (found.tipoPago === 'MSI' || found.tipoPago === 'Contado' || found.tipoPago === 'Transferencia' || found.tipoPago === 'Efectivo') {
+      if (
+        !esDevolucion &&
+        (found.tipoPago === 'MSI' || found.tipoPago === 'Contado' || found.tipoPago === 'Transferencia' || found.tipoPago === 'Efectivo')
+      ) {
         setTipoPago(found.tipoPago);
       }
     }
@@ -261,9 +309,10 @@ export function RegisterView({
         categoria,
         cajita,
         monto: m,
-        tipoPago,
-        plazo: tipoPago === 'MSI' ? plazo : 1,
+        tipoPago: esDevolucion ? 'Contado' : tipoPago,
+        plazo: !esDevolucion && tipoPago === 'MSI' ? plazo : 1,
         notas: notas.trim(),
+        esDevolucion: esDevolucion || undefined,
       });
       setShowPreview(false);
       setTicketFeedback({ type: res.ok ? 'ok' : 'err', text: res.message });
@@ -274,6 +323,7 @@ export function RegisterView({
         setVozInput('');
         setVozStatus(null);
         setSmartBadge(null);
+        setEsDevolucion(false);
       }
     } finally {
       setTicketBusy(false);
@@ -507,6 +557,42 @@ export function RegisterView({
             </div>
           )}
 
+          {/* Selector Gasto vs. Devolución / Reembolso / Cashback TDC */}
+          <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-1 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setEsDevolucion(false)}
+              className={`rounded-xl py-2 px-3 text-xs font-extrabold transition cursor-pointer ${
+                !esDevolucion
+                  ? 'bg-gradient-to-r from-[#635bff] to-[#3b82f6] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Gasto / Compra
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEsDevolucion(true);
+                setTipoPago('Contado');
+                setPlazo(1);
+              }}
+              className={`rounded-xl py-2 px-3 text-xs font-extrabold transition cursor-pointer ${
+                esDevolucion
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Devolución / Reembolso
+            </button>
+          </div>
+
+          {esDevolucion && (
+            <div className="mb-4 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/35 p-3 text-xs text-emerald-900 dark:text-emerald-200">
+              <strong>Modo Devolución / Reembolso / Cashback:</strong> escribe el monto en positivo (ej. <code>350</code>). Se guardará como <strong>abono negativo (−$350.00)</strong> en la tarjeta para restar de tu saldo en curso y gasto del mes, sin tocar tu banco.
+            </div>
+          )}
+
           {/* Formulario estructurado */}
           <div className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -553,7 +639,7 @@ export function RegisterView({
                 type="text"
                 value={concepto}
                 onChange={(e) => handleConceptoChange(e.target.value)}
-                placeholder="Ej. Starbucks, Wingo, Check up, Cine, Bolsas SnackPaws..."
+                placeholder={esDevolucion ? 'Ej. Reembolso Amazon, Cashback Plata...' : 'Ej. Starbucks, Wingo, Check up, Cine, Bolsas SnackPaws...'}
                 className={inputCls}
               />
             </div>
@@ -568,6 +654,20 @@ export function RegisterView({
                     </option>
                   ))}
                 </select>
+                {concepto.trim().length >= 2 && (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomRule}
+                      className="text-[11px] font-bold text-[#635bff] dark:text-indigo-300 hover:underline cursor-pointer"
+                    >
+                      ✨ Recordar regla: «{concepto.trim().split(/\s+/).slice(0, 2).join(' ')}» → {categoria}
+                    </button>
+                    {ruleSavedNotice && (
+                      <span className="text-[10.5px] font-bold text-emerald-600">{ruleSavedNotice}</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Cajita (Apartado)</label>

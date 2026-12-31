@@ -11,6 +11,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Search,
   Sun,
   WifiOff,
   CheckCircle2,
@@ -84,6 +85,7 @@ import { RegisterView } from './components/RegisterView';
 import { PaymentsAndPdfsView } from './components/PaymentsAndPdfsView';
 import { MoreViews } from './components/MoreViews';
 import { EditTicketModal } from './components/EditTicketModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -159,6 +161,7 @@ export default function App() {
 
   // Editor rápido de tickets, Coach Financiero con Gemini e Historial de Cierres Mensuales
   const [editingTicket, setEditingTicket] = useState<MovimientoContado | null>(null);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [coachResult, setCoachResult] = useState<FinancialCoachResult | null>(() => loadCachedCoach());
   const [coachLoading, setCoachLoading] = useState<boolean>(false);
   const [coachError, setCoachError] = useState<string | null>(null);
@@ -370,57 +373,69 @@ export default function App() {
   // --- MUTACIONES CON ACTUALIZACIÓN OPTIMISTA + RESINCRONIZACIÓN ---
   const handleSubmitTicket = useCallback(
     async (payload: TicketPayload): Promise<{ ok: boolean; message: string }> => {
+      const isRefund = Boolean(payload.esDevolucion) || payload.monto < 0;
+      const signedMonto = isRefund ? -Math.abs(payload.monto) : Math.abs(payload.monto);
+      const effectivePayload: TicketPayload = {
+        ...payload,
+        monto: signedMonto,
+        tipoPago: isRefund ? 'Contado' : payload.tipoPago,
+        plazo: isRefund ? 1 : payload.plazo,
+        esDevolucion: isRefund || undefined,
+      };
+
       // Actualización optimista inmediata
-      const optimisticId = `TMP-${Date.now()}`;
+      const optimisticId = `${isRefund ? 'DEV' : 'TMP'}-${Date.now()}`;
       setData((prev) => {
         const next = structuredClone(prev);
-        if (payload.tipoPago === 'MSI') {
-          const card = next.tarjetas.find((t) => t.nombre === payload.tarjeta);
+        if (!isRefund && effectivePayload.tipoPago === 'MSI') {
+          const card = next.tarjetas.find((t) => t.nombre === effectivePayload.tarjeta);
           if (card) {
-            card.msi = Math.round((card.msi + payload.monto) * 100) / 100;
-            card.total = Math.round((card.total + payload.monto) * 100) / 100;
+            card.msi = Math.round((card.msi + signedMonto) * 100) / 100;
+            card.total = Math.round((card.total + signedMonto) * 100) / 100;
           }
           next.kpis.comprasMSIActivas = (next.kpis.comprasMSIActivas || 0) + 1;
         } else {
           next.movimientosContado.unshift({
             id: optimisticId,
-            fecha: payload.fecha,
-            tarjeta: payload.tarjeta,
-            concepto: payload.concepto,
-            categoria: payload.categoria,
-            monto: payload.monto,
-            tipoPago: payload.tipoPago,
-            periodo: payload.fecha.slice(0, 7),
-            ambito: payload.ambito,
-            notas: payload.notas,
+            fecha: effectivePayload.fecha,
+            tarjeta: effectivePayload.tarjeta,
+            concepto: effectivePayload.concepto,
+            categoria: effectivePayload.categoria,
+            monto: signedMonto,
+            tipoPago: effectivePayload.tipoPago,
+            periodo: effectivePayload.fecha.slice(0, 7),
+            ambito: effectivePayload.ambito,
+            notas: effectivePayload.notas,
           });
-          next.totalContado = Math.round((next.totalContado + payload.monto) * 100) / 100;
-          if (payload.tarjeta === 'Efectivo / Débito') {
-            next.kpis.gastosBancoDirecto += payload.monto;
-            next.kpis.disponibleBanco -= payload.monto;
+          next.totalContado = Math.round((next.totalContado + signedMonto) * 100) / 100;
+          if (effectivePayload.tarjeta === 'Efectivo / Débito') {
+            next.kpis.gastosBancoDirecto += signedMonto;
+            next.kpis.disponibleBanco -= signedMonto;
           } else {
-            const card = next.tarjetas.find((t) => t.nombre === payload.tarjeta);
+            const card = next.tarjetas.find((t) => t.nombre === effectivePayload.tarjeta);
             if (card) {
-              card.enCurso = Math.round(((card.enCurso || 0) + payload.monto) * 100) / 100;
-              card.total = Math.round((card.total + payload.monto) * 100) / 100;
+              card.enCurso = Math.round(((card.enCurso || 0) + signedMonto) * 100) / 100;
+              card.total = Math.round((card.total + signedMonto) * 100) / 100;
             }
           }
         }
-        if (payload.ambito === 'Negocio - SnackPaws') {
-          next.snackPaws.gastos = Math.round((next.snackPaws.gastos + payload.monto) * 100) / 100;
+        if (effectivePayload.ambito === 'Negocio - SnackPaws') {
+          next.snackPaws.gastos = Math.round((next.snackPaws.gastos + signedMonto) * 100) / 100;
         }
         return next;
       });
 
       if (config.demoMode) {
-        const msg = `Guardado en Modo Demo (${payload.concepto} · ${fmtMXN(payload.monto)}).`;
+        const msg = `${isRefund ? 'Devolución guardada' : 'Guardado'} en Modo Demo (${effectivePayload.concepto} · ${fmtMXN(signedMonto)}).`;
         showToast('ok', msg);
         return { ok: true, message: msg };
       }
 
       try {
-        const res = await postTicket(config, payload);
-        const msg = `Ticket guardado en Google Sheets (${res.idTicket} · Corte ${res.periodoCorte}).`;
+        const res = await postTicket(config, effectivePayload);
+        const msg = isRefund
+          ? `Devolución / reembolso aplicado en Sheets (${res.idTicket} · ${fmtMXN(signedMonto)}).`
+          : `Ticket guardado en Google Sheets (${res.idTicket} · Corte ${res.periodoCorte}).`;
         showToast('ok', msg);
         void syncDashboard(config);
         return { ok: true, message: msg };
@@ -430,20 +445,24 @@ export default function App() {
           const item: OfflineQueueItem = {
             id: `Q-${Date.now()}`,
             action: 'ticket',
-            label: `${payload.concepto} (${fmtMXN(payload.monto)})`,
+            label: `${effectivePayload.concepto} (${fmtMXN(signedMonto)})`,
             createdAt: new Date().toISOString(),
-            payload,
+            payload: effectivePayload,
           };
           setOfflineQueue((prev) => {
             const next = [...prev, item];
             saveOfflineQueue(next);
             return next;
           });
-          const msg = `Sin conexión: "${payload.concepto}" guardado en cola offline. Se enviará a Sheets al recuperar internet.`;
+          const msg = `Sin conexión: "${effectivePayload.concepto}" guardado en cola offline. Se enviará a Sheets al recuperar internet.`;
           showToast('ok', msg);
           return { ok: true, message: msg };
         }
-        const msg = err instanceof Error ? err.message : 'Error al guardar ticket.';
+        const rawMsg = err instanceof Error ? err.message : 'Error al guardar ticket.';
+        const msg =
+          isRefund && rawMsg.toLowerCase().includes('mayor a 0')
+            ? 'Para guardar devoluciones en vivo, actualiza tu Codigo.gs en Apps Script con la versión más reciente de Drive y publica Nueva versión.'
+            : rawMsg;
         showToast('err', msg);
         void syncDashboard(config);
         return { ok: false, message: msg };
@@ -1370,6 +1389,15 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setSearchOpen(true)}
+              title="Buscador global de movimientos (Contado, MSI y Devoluciones)"
+              aria-label="Buscar movimientos"
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-[#635bff] dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-slate-800 p-2 transition cursor-pointer"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setPrivacyMode((p) => !p)}
               title={privacyMode ? 'Mostrar montos' : 'Modo Privacidad (ocultar montos)'}
               aria-label="Modo Privacidad"
@@ -1574,6 +1602,14 @@ export default function App() {
           onClose={() => setEditingTicket(null)}
           onSave={handleUpdateTicket}
           onDelete={handleDeleteTicket}
+        />
+      )}
+
+      {searchOpen && (
+        <GlobalSearchModal
+          data={data}
+          onClose={() => setSearchOpen(false)}
+          onEditTicket={setEditingTicket}
         />
       )}
 
