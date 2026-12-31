@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Loader2, PiggyBank, ShieldCheck } from 'lucide-react';
 import type { DashboardData, TicketPayload } from '../types/finance';
-import { fmtMXN, hoyLocalISO, periodoActualYYYYMM } from '../utils/format';
+import { fmtMXN, hoyLocalISO } from '../utils/format';
 import { Badge, ProgressBar, SectionCard } from './ui/Primitives';
 import { BankLogo } from './ui/BankLogo';
 
 const META_EMERGENCIA = 30000;
+const QUICK_AMOUNTS = [100, 200, 500, 1500];
 
 interface FinsusEmergencyCardProps {
   data: DashboardData;
@@ -13,7 +14,7 @@ interface FinsusEmergencyCardProps {
 }
 
 export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergencyCardProps) {
-  const [pctRatchet, setPctRatchet] = useState<number>(50);
+  const [montoAporte, setMontoAporte] = useState<string>('100');
   const [saving, setSaving] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -21,27 +22,12 @@ export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergenc
     const finsusActual = Number(data.kpis?.finsusTotal) || 0;
     const pctMeta = Math.min(100, (finsusActual / META_EMERGENCIA) * 100);
     const faltante = Math.max(0, META_EMERGENCIA - finsusActual);
-
-    // Calcular flujo MSI que se libera este mes (o próximo mes con liberación)
-    const perActual = periodoActualYYYYMM();
-    const list = data.bolaDeNieve || [];
-    const byMonth = new Map<string, number>();
-    list.forEach((item) => {
-      const fin = (item.fin || '').trim();
-      if (!/^\d{4}-\d{2}$/.test(fin)) return;
-      byMonth.set(fin, (byMonth.get(fin) || 0) + (Number(item.pagoMensual) || 0));
-    });
-    const sorted = Array.from(byMonth.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-    const activeEntry = sorted.find(([m]) => m >= perActual) || sorted[0];
-    const liberadoMes = activeEntry ? Math.round(activeEntry[1] * 100) / 100 : 1005.33;
-    const mesRef = activeEntry ? activeEntry[0] : perActual;
-    const aporteSugerido = Math.round(((liberadoMes * pctRatchet) / 100) * 100) / 100;
-
-    return { finsusActual, pctMeta, faltante, liberadoMes, mesRef, aporteSugerido };
-  }, [data.bolaDeNieve, data.kpis?.finsusTotal, pctRatchet]);
+    const parsedMonto = Math.max(0, parseFloat(montoAporte) || 0);
+    return { finsusActual, pctMeta, faltante, parsedMonto };
+  }, [data.kpis?.finsusTotal, montoAporte]);
 
   const handleRegisterFinsus = async () => {
-    if (stats.aporteSugerido <= 0) return;
+    if (stats.parsedMonto <= 0) return;
     setSaving(true);
     setNotice(null);
     try {
@@ -49,13 +35,13 @@ export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergenc
         ambito: 'Personal',
         fecha: hoyLocalISO(),
         tarjeta: 'Efectivo / Débito',
-        concepto: `Transferencia Finsus (${pctRatchet}% MSI liberado ${stats.mesRef})`,
+        concepto: `Ahorro Finsus (${fmtMXN(stats.parsedMonto)})`,
         categoria: 'Inversión Finsus (SOFIPO)',
         cajita: 'Futuro y Protección',
-        monto: stats.aporteSugerido,
+        monto: stats.parsedMonto,
         tipoPago: 'Transferencia',
         plazo: 1,
-        notas: 'Efecto Trinquete hacia Fondo de Emergencia ($30,000)',
+        notas: 'Aportación directa a Finsus / Fondo de Emergencia',
       });
       setNotice(res.message);
     } finally {
@@ -65,8 +51,8 @@ export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergenc
 
   return (
     <SectionCard
-      title="Fondo de Emergencia + Aportación Finsus"
-      subtitle="Meta líquida: 3 meses de gastos fijos sin MSI ($30,000) usando el 50% de lo liberado en MSI"
+      title="Fondo de Emergencia + Aportación Rápida a Finsus"
+      subtitle="Sirve para registrar cada vez que pasas dinero de tu banco a Finsus (ej. $100 diarios o $1,500 por quincena) y ver crecer tu colchón"
       right={<BankLogo tarjeta="Finsus" size="sm" />}
     >
       <div className="space-y-4">
@@ -92,54 +78,69 @@ export function FinsusEmergencyCard({ data, onRegisterTransfer }: FinsusEmergenc
                 ? `Te faltan ${fmtMXN(stats.faltante)} para tu colchón de 3 meses`
                 : '¡Meta de Fondo de Emergencia alcanzada!'}
             </span>
-            <span className="font-semibold">Disponible 24/7 (sin penalización)</span>
+            <span className="font-semibold">Disponible 24/7</span>
           </div>
         </div>
 
-        {/* Efecto Trinquete */}
+        {/* Botones rápidos en pesos ($100, $200, $500, $1,500 + monto libre) */}
         <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/25 p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-extrabold text-[#0a2540] dark:text-white">
-                Meta de transferencia del mes ({stats.mesRef})
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-400">
-                MSI que se liberan: <strong className="tabular-nums">{fmtMXN(stats.liberadoMes)}/mes</strong>
-              </div>
+          <div>
+            <div className="text-xs font-extrabold text-[#0a2540] dark:text-white">
+              Registrar ahorro enviado a Finsus (en pesos)
             </div>
-            <div className="flex items-center gap-1">
-              {[30, 50, 70].map((p) => (
+            <div className="text-[11px] text-slate-600 dark:text-slate-400">
+              Elige un monto rápido o escribe el que transferiste; se descuenta de tu banco y suma directo a Finsus en tu Sheet.
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {QUICK_AMOUNTS.map((val) => {
+              const active = stats.parsedMonto === val;
+              return (
                 <button
-                  key={p}
+                  key={val}
                   type="button"
-                  onClick={() => setPctRatchet(p)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition cursor-pointer ${
-                    pctRatchet === p
-                      ? 'bg-[#635bff] text-white'
-                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  onClick={() => setMontoAporte(String(val))}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-extrabold tabular-nums transition cursor-pointer ${
+                    active
+                      ? 'bg-gradient-to-r from-[#635bff] to-[#3b82f6] text-white shadow-xs'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#635bff]'
                   }`}
                 >
-                  {p}%
+                  ${val.toLocaleString('es-MX')}
                 </button>
-              ))}
+              );
+            })}
+            <div className="flex items-center gap-1 ml-auto">
+              <span className="text-xs font-bold text-slate-500">Otro: $</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={1}
+                step={50}
+                value={montoAporte}
+                onChange={(e) => setMontoAporte(e.target.value)}
+                aria-label="Monto personalizado a Finsus"
+                className="w-24 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs font-extrabold tabular-nums text-[#0a2540] dark:text-white focus:border-[#635bff] focus:outline-none"
+              />
             </div>
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
             <div>
-              <div className="text-[11px] text-slate-500">Transferir a Finsus el día de quincena:</div>
+              <div className="text-[11px] text-slate-500">Monto a registrar hoy en Finsus:</div>
               <div className="text-lg font-extrabold tabular-nums text-[#635bff] dark:text-indigo-300">
-                {fmtMXN(stats.aporteSugerido)}
+                {fmtMXN(stats.parsedMonto)}
               </div>
             </div>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || stats.parsedMonto <= 0}
               onClick={() => void handleRegisterFinsus()}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#635bff] to-[#3b82f6] hover:opacity-90 disabled:opacity-50 px-4 py-2.5 text-xs font-extrabold text-white shadow-xs transition cursor-pointer"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <PiggyBank className="h-4 w-4" />}
-              {saving ? 'Registrando...' : `Ya transferí ${fmtMXN(stats.aporteSugerido)}`}
+              {saving ? 'Registrando...' : `Ya transferí ${fmtMXN(stats.parsedMonto)}`}
             </button>
           </div>
 
