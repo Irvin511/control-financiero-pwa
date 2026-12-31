@@ -41,7 +41,7 @@ interface CashFlowEvent {
   id: string;
   dateISO: string;
   label: string;
-  type: 'in' | 'tdc' | 'weekly';
+  type: 'in' | 'tdc' | 'weekly' | 'msi_est';
   amount: number;
   tarjeta?: string;
   periodo?: string;
@@ -61,9 +61,11 @@ function readWeeklyCap(): number {
 
 export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35ViewProps) {
   const realBank = Math.round((Number(data.kpis?.disponibleBanco) || 0) * 100) / 100;
+  const [horizonDays, setHorizonDays] = useState<30 | 60 | 90>(30);
   const [customStart, setCustomStart] = useState<string>('');
   const [disabledIds, setDisabledIds] = useState<Record<string, boolean>>({});
   const [includeWeeklyBudget, setIncludeWeeklyBudget] = useState<boolean>(true);
+  const [includeFutureMsi, setIncludeFutureMsi] = useState<boolean>(true);
 
   const startBalance = useMemo(() => {
     if (customStart.trim() === '') return realBank;
@@ -73,16 +75,16 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
 
   const baseEvents = useMemo<CashFlowEvent[]>(() => {
     const hoyISO = hoyLocalISO();
-    const endISO = addDaysISO(hoyISO, 35);
+    const endISO = addDaysISO(hoyISO, horizonDays);
     const hoyDt = parseISO(hoyISO);
     const endDt = parseISO(endISO);
     const quincenaAmt = Math.round((NOMINA_PROMEDIO_MENSUAL / 2) * 100) / 100;
     const weeklyCap = readWeeklyCap();
     const list: CashFlowEvent[] = [];
 
-    // 1. Quincenas dentro de los próximos 35 días (días 15 y 30 / último día de febrero)
+    // 1. Quincenas dentro del horizonte elegido (días 15 y 30 / último día de febrero)
     const cursor = new Date(hoyDt.getFullYear(), hoyDt.getMonth(), 1);
-    for (let mOffset = 0; mOffset < 3; mOffset++) {
+    for (let mOffset = 0; mOffset < 5; mOffset++) {
       const y = cursor.getFullYear();
       const m = cursor.getMonth() + mOffset;
       const lastDayOfMonth = new Date(y, m + 1, 0).getDate();
@@ -102,10 +104,12 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
       });
     }
 
-    // 2. Pagos reales de tarjetas con vencimiento dentro de los próximos 35 días (o vencidos hoy)
+    // 2. Pagos reales de tarjetas con vencimiento dentro del horizonte (o vencidos hoy)
+    let latestRealTdcISO = hoyISO;
     recordatorios.forEach((rec) => {
       if (!(rec.montoCorte > 0)) return;
       const effDate = rec.fechaLimiteISO && rec.fechaLimiteISO >= hoyISO ? rec.fechaLimiteISO : hoyISO;
+      if (effDate > latestRealTdcISO) latestRealTdcISO = effDate;
       if (effDate <= endISO) {
         list.push({
           id: `tdc-${rec.tarjeta}-${effDate}`,
@@ -120,8 +124,30 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
       }
     });
 
-    // 3. Presupuesto semanal estimado (cada 7 días)
-    for (let w = 1; w <= 5; w++) {
+    // 3. Estimación de cuotas MSI de ciclos futuros (visible en 60d y 90d)
+    if (horizonDays >= 60 && Array.isArray(data.msiMensual)) {
+      const minEstISO = addDaysISO(hoyISO, 28);
+      data.msiMensual.slice(0, 5).forEach((m) => {
+        if (!/^\d{4}-\d{2}$/.test(m.periodo) || !(Number(m.monto) > 0)) return;
+        const [yy, mm] = m.periodo.split('-').map(Number);
+        // Fecha estimada de cobro del bloque principal: día 4 del mes siguiente al corte
+        const dueDt = new Date(yy, mm, 4);
+        const dueISO = dateToISO(dueDt);
+        if (dueISO >= minEstISO && dueISO <= endISO && dueISO > latestRealTdcISO) {
+          list.push({
+            id: `msi-est-${m.periodo}`,
+            dateISO: dueISO,
+            label: `Cuotas MSI estimadas ciclo ${m.mes}`,
+            type: 'msi_est',
+            amount: Math.round(Number(m.monto) * 100) / 100,
+          });
+        }
+      });
+    }
+
+    // 4. Presupuesto semanal estimado (cada 7 días)
+    const maxWeeks = Math.ceil(horizonDays / 7);
+    for (let w = 1; w <= maxWeeks; w++) {
       const iso = addDaysISO(hoyISO, w * 7);
       if (iso <= endISO) {
         list.push({
@@ -136,11 +162,10 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
 
     return list.sort((a, b) => {
       if (a.dateISO !== b.dateISO) return a.dateISO.localeCompare(b.dateISO);
-      // Ingresos primero el mismo día, luego TDC, luego semanal
-      const rank = { in: 0, tdc: 1, weekly: 2 };
+      const rank = { in: 0, tdc: 1, msi_est: 2, weekly: 3 };
       return rank[a.type] - rank[b.type];
     });
-  }, [recordatorios]);
+  }, [data.msiMensual, horizonDays, recordatorios]);
 
   const simulation = useMemo(() => {
     const hoyISO = hoyLocalISO();
@@ -155,12 +180,12 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
     ];
 
     const rows = baseEvents
-      .filter((ev) => includeWeeklyBudget || ev.type !== 'weekly')
+      .filter((ev) => (includeWeeklyBudget || ev.type !== 'weekly') && (includeFutureMsi || ev.type !== 'msi_est'))
       .map((ev) => {
         const active = !disabledIds[ev.id];
         if (active) {
           running = Math.round((running + (ev.type === 'in' ? ev.amount : -ev.amount)) * 100) / 100;
-          if (ev.type === 'tdc') {
+          if (ev.type === 'tdc' || ev.type === 'msi_est') {
             totalTdc += ev.amount;
             tdcCount++;
           } else if (ev.type === 'in') {
@@ -188,7 +213,7 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
       minPoint,
       endBalance: running,
     };
-  }, [baseEvents, disabledIds, includeWeeklyBudget, startBalance]);
+  }, [baseEvents, disabledIds, includeFutureMsi, includeWeeklyBudget, startBalance]);
 
   const minAccent =
     simulation.minPoint.balance < 0
@@ -199,11 +224,34 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
 
   return (
     <div className="space-y-4">
+      {/* Selector de horizonte dinámico 30 / 60 / 90 días */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white/95 dark:bg-slate-900/90 border border-[#0a2540]/8 dark:border-slate-800 p-2.5 shadow-xs">
+        <span className="text-xs font-extrabold text-[#0a2540] dark:text-white px-1.5">
+          Horizonte de proyección:
+        </span>
+        <div className="flex items-center gap-1.5">
+          {([30, 60, 90] as const).map((days) => (
+            <button
+              key={days}
+              type="button"
+              onClick={() => setHorizonDays(days)}
+              className={`rounded-xl px-3.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                horizonDays === days
+                  ? 'bg-gradient-to-r from-[#635bff] to-[#3b82f6] text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              {days} días
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <KpiCard
-          label="Pagos TDC (próx. 35 días)"
+          label={`Pagos TDC (próx. ${horizonDays} días)`}
           value={fmtMXN(simulation.totalTdc)}
-          sub={`${simulation.tdcCount} tarjeta(s) programadas`}
+          sub={`${simulation.tdcCount} pago(s) / ciclo(s) en ventana`}
           accent="coral"
           icon={<CreditCard className="h-4 w-4" />}
         />
@@ -215,7 +263,7 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
           icon={simulation.minPoint.balance < 5000 ? <AlertTriangle className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
         />
         <KpiCard
-          label="Saldo Estimado (+35 días)"
+          label={`Saldo Estimado (+${horizonDays} días)`}
           value={fmtMXN(simulation.endBalance)}
           sub={`+${fmtMXN(simulation.totalIn)} en quincenas`}
           accent={simulation.endBalance >= 0 ? 'emerald' : 'red'}
@@ -224,7 +272,7 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
       </div>
 
       <SectionCard
-        title="Flujo de Caja Día por Día (Próximos 35 días)"
+        title={`Flujo de Caja Día por Día (Próximos ${horizonDays} días)`}
         subtitle="Cruza tu disponible real en banco, tus quincenas y los vencimientos validados de tus tarjetas"
         right={
           <div className="flex flex-wrap items-center gap-2">
@@ -245,7 +293,7 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
                   setCustomStart('');
                   setDisabledIds({});
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-500 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-[#635bff] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 Restablecer
@@ -255,15 +303,28 @@ export function CashFlow35View({ data, recordatorios, onQuickPay }: CashFlow35Vi
         }
       >
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <label className="inline-flex items-center gap-2 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeWeeklyBudget}
-              onChange={(e) => setIncludeWeeklyBudget(e.target.checked)}
-              className="h-4 w-4 accent-teal-600"
-            />
-            <span>Incluir presupuesto de gasto semanal (${readWeeklyCap().toLocaleString('es-MX')}/sem)</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeWeeklyBudget}
+                onChange={(e) => setIncludeWeeklyBudget(e.target.checked)}
+                className="h-4 w-4 accent-[#635bff]"
+              />
+              <span>Gasto semanal (${readWeeklyCap().toLocaleString('es-MX')}/sem)</span>
+            </label>
+            {horizonDays >= 60 && (
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeFutureMsi}
+                  onChange={(e) => setIncludeFutureMsi(e.target.checked)}
+                  className="h-4 w-4 accent-[#635bff]"
+                />
+                <span>Estimar cuotas MSI futuros ciclos</span>
+              </label>
+            )}
+          </div>
           <Badge variant={simulation.minPoint.balance < 0 ? 'bad' : simulation.minPoint.balance < 5000 ? 'warn' : 'ok'}>
             {simulation.minPoint.balance < 0
               ? `Alerta: déficit proyectado el ${fmtDiaCorto(simulation.minPoint.dateISO)}`

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cf-irvin-shell-v19';
+const CACHE_NAME = 'cf-irvin-shell-v20';
 const APP_SHELL = [
   './',
   './index.html',
@@ -20,6 +20,20 @@ const APP_SHELL = [
   './logos/openbank_app.png',
   './logos/finsus_app.png',
   './logos/sivale_app.png',
+  './logos/costco.svg',
+  './logos/merchants/starbucks.svg',
+  './logos/merchants/mcdonalds.svg',
+  './logos/merchants/amazon.svg',
+  './logos/merchants/mercadolibre.svg',
+  './logos/merchants/oxxo.svg',
+  './logos/merchants/uber.svg',
+  './logos/merchants/walmart.svg',
+  './logos/merchants/cinepolis.svg',
+  './logos/merchants/seveneleven.svg',
+  './logos/merchants/spotify.svg',
+  './logos/merchants/netflix.svg',
+  './logos/merchants/google.svg',
+  './logos/merchants/movistar.svg',
 ];
 
 function isDynamicDataRequest(url) {

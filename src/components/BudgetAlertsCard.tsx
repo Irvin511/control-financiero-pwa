@@ -6,6 +6,71 @@ import { Badge, ProgressBar, SectionCard } from './ui/Primitives';
 
 const HORMIGA_MAX = 250;
 
+interface MerchantIdentity {
+  canonical: string;
+  logo?: string;
+  bg: string;
+  abbr: string;
+}
+
+function normalizeMerchant(rawName: string): MerchantIdentity {
+  const clean = (rawName || 'Otros').trim();
+  const s = clean
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (s.includes('starbucks') || s.includes('cafe sirena') || s.includes('sirena')) {
+    return { canonical: 'Starbucks', logo: './logos/merchants/starbucks.svg', bg: 'bg-white', abbr: 'SB' };
+  }
+  if (s.includes('mcdonald') || s.includes('mc donald') || s.includes('arcos dorados')) {
+    return { canonical: "McDonald's", logo: './logos/merchants/mcdonalds.svg', bg: 'bg-[#da291c]', abbr: 'MC' };
+  }
+  if (s.includes('amazon') || s.includes('amzn')) {
+    return { canonical: 'Amazon', logo: './logos/merchants/amazon.svg', bg: 'bg-white', abbr: 'AZ' };
+  }
+  if (s.includes('mercado libre') || s.includes('mercadolibre') || /\bmeli\b/.test(s) || s.includes('meli+') || s.includes('merpago')) {
+    return { canonical: 'Mercado Libre', logo: './logos/merchants/mercadolibre.svg', bg: 'bg-[#ffe600]', abbr: 'ML' };
+  }
+  if (s.includes('oxxo')) {
+    return { canonical: 'OXXO', logo: './logos/merchants/oxxo.svg', bg: 'bg-white', abbr: 'OX' };
+  }
+  if (s.includes('uber')) {
+    return { canonical: 'Uber / Uber Eats', logo: './logos/merchants/uber.svg', bg: 'bg-black', abbr: 'UB' };
+  }
+  if (s.includes('costco')) {
+    return { canonical: 'Costco', logo: './logos/costco.svg', bg: 'bg-white', abbr: 'CO' };
+  }
+  if (s.includes('walmart') || s.includes('aurrera')) {
+    return { canonical: 'Walmart', logo: './logos/merchants/walmart.svg', bg: 'bg-white', abbr: 'WM' };
+  }
+  if (s.includes('cinepolis')) {
+    return { canonical: 'Cinépolis', logo: './logos/merchants/cinepolis.svg', bg: 'bg-white', abbr: 'CP' };
+  }
+  if (s.includes('7-eleven') || s.includes('7 eleven') || s.includes('seven eleven') || s.includes('7eleven')) {
+    return { canonical: '7-Eleven', logo: './logos/merchants/seveneleven.svg', bg: 'bg-white', abbr: '7E' };
+  }
+  if (s.includes('spotify')) {
+    return { canonical: 'Spotify', logo: './logos/merchants/spotify.svg', bg: 'bg-[#191414]', abbr: 'SP' };
+  }
+  if (s.includes('netflix')) {
+    return { canonical: 'Netflix', logo: './logos/merchants/netflix.svg', bg: 'bg-black', abbr: 'N' };
+  }
+  if (s.includes('google')) {
+    return { canonical: 'Google', logo: './logos/merchants/google.svg', bg: 'bg-white', abbr: 'G' };
+  }
+  if (s.includes('movistar') || s.includes('telefonica')) {
+    return { canonical: 'Movistar', logo: './logos/merchants/movistar.svg', bg: 'bg-white', abbr: 'MV' };
+  }
+
+  const letters = clean.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '$$';
+  return {
+    canonical: clean,
+    bg: 'bg-gradient-to-br from-[#635bff] to-[#00b4d8] text-white',
+    abbr: letters,
+  };
+}
+
 export function BudgetAlertsCard({ data }: { data: DashboardData }) {
   const analysis = useMemo(() => {
     const cajitas = data.cajitas || [];
@@ -28,10 +93,11 @@ export function BudgetAlertsCard({ data }: { data: DashboardData }) {
     const totalMes = Math.round(movsMes.reduce((s, m) => s + (Number(m.monto) || 0), 0) * 100) / 100;
     const hormigaPct = totalMes > 0 ? (hormigaTotal / totalMes) * 100 : 0;
 
-    // Top comercio/concepto hormiga
+    // Top comercio/concepto hormiga (homologado)
     const byConcept: Record<string, { count: number; total: number }> = {};
     hormigaMovs.forEach((m) => {
-      const k = (m.concepto || 'Otros').trim();
+      const id = normalizeMerchant(m.concepto || 'Otros');
+      const k = id.canonical;
       if (!byConcept[k]) byConcept[k] = { count: 0, total: 0 };
       byConcept[k].count++;
       byConcept[k].total += Number(m.monto) || 0;
@@ -41,44 +107,47 @@ export function BudgetAlertsCard({ data }: { data: DashboardData }) {
       .sort((a, b) => b.total - a.total)
       .slice(0, 3);
 
-    // Top 5 Comercios del Mes (ranking visual con marca/logo)
-    const byMerchant: Record<string, { count: number; total: number; categoria: string }> = {};
+    // Top Comercios del Mes (homologados y sumados con logo oficial)
+    const byMerchant: Record<
+      string,
+      { identity: MerchantIdentity; count: number; total: number; categoria: string; rawNames: Set<string> }
+    > = {};
     movsMes.forEach((m) => {
-      const k = (m.concepto || 'Otros').trim();
-      if (!byMerchant[k]) byMerchant[k] = { count: 0, total: 0, categoria: m.categoria || 'Otros' };
+      const raw = (m.concepto || 'Otros').trim();
+      const identity = normalizeMerchant(raw);
+      const k = identity.canonical;
+      if (!byMerchant[k]) {
+        byMerchant[k] = {
+          identity,
+          count: 0,
+          total: 0,
+          categoria: m.categoria || 'Otros',
+          rawNames: new Set<string>(),
+        };
+      }
       byMerchant[k].count++;
       byMerchant[k].total += Number(m.monto) || 0;
+      byMerchant[k].rawNames.add(raw);
     });
     const topMerchants = Object.entries(byMerchant)
-      .map(([nombre, info]) => ({ nombre, ...info }))
+      .map(([nombre, info]) => ({
+        nombre,
+        identity: info.identity,
+        count: info.count,
+        total: Math.round(info.total * 100) / 100,
+        categoria: info.categoria,
+        mergedCount: info.rawNames.size,
+      }))
       .sort((a, b) => b.total - a.total)
-      .slice(0, 5);
+      .slice(0, 8);
 
     return { alerts, hormigaMovs, hormigaTotal, hormigaPct, topHormiga, topMerchants, perActual };
   }, [data.cajitas, data.movimientosContado]);
 
-  const merchantBadge = (name: string) => {
-    const s = name.toLowerCase();
-    if (s.includes('starbucks') || s.includes('café') || s.includes('cafe')) return { abbr: 'SB', bg: 'bg-[#00704A] text-white' };
-    if (s.includes('amazon')) return { abbr: 'az', bg: 'bg-[#232F3E] text-[#FF9900]' };
-    if (s.includes('mercado libre') || s.includes('meli')) return { abbr: 'ML', bg: 'bg-[#FFE600] text-[#2D3277]' };
-    if (s.includes('uber')) return { abbr: 'Ub', bg: 'bg-black text-white' };
-    if (s.includes('oxxo')) return { abbr: 'OX', bg: 'bg-[#E2231A] text-[#FFD100]' };
-    if (s.includes('costco')) return { abbr: 'CO', bg: 'bg-[#E31837] text-white' };
-    if (s.includes('walmart') || s.includes('aurrera')) return { abbr: 'WM', bg: 'bg-[#0071CE] text-[#FFC220]' };
-    if (s.includes('netflix')) return { abbr: 'N', bg: 'bg-[#E50914] text-white' };
-    if (s.includes('spotify')) return { abbr: 'SP', bg: 'bg-[#1DB954] text-black' };
-    if (s.includes('google')) return { abbr: 'G', bg: 'bg-[#4285F4] text-white' };
-    if (s.includes('movistar')) return { abbr: 'M', bg: 'bg-[#019DF4] text-white' };
-    if (s.includes('cine') || s.includes('cinepolis')) return { abbr: 'CP', bg: 'bg-[#0B2D71] text-[#F5C518]' };
-    const letters = name.trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '$$';
-    return { abbr: letters, bg: 'bg-gradient-to-br from-[#635bff] to-[#00b4d8] text-white' };
-  };
-
   return (
     <SectionCard
       title="Alertas de Presupuesto, Gasto Hormiga y Top Comercios"
-      subtitle={`Cajitas ≥ 80%, compras chicas (≤ $${HORMIGA_MAX}) y ranking de comercios en ${analysis.perActual}`}
+      subtitle={`Cajitas ≥ 80%, compras chicas (≤ $${HORMIGA_MAX}) y comercios homologados en ${analysis.perActual}`}
       right={
         analysis.alerts.length > 0 ? (
           <Badge variant={analysis.alerts.some((a) => a.pct >= 100) ? 'bad' : 'warn'}>
@@ -184,35 +253,52 @@ export function BudgetAlertsCard({ data }: { data: DashboardData }) {
         </div>
       </div>
 
-      {/* Top 5 Comercios del Mes */}
+      {/* Top Comercios del Mes con logos oficiales */}
       {analysis.topMerchants.length > 0 && (
         <div className="mt-3.5 pt-3.5 border-t border-slate-100 dark:border-slate-800">
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 mb-2.5">
-            Top Comercios de {analysis.perActual}
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+              Top Comercios de {analysis.perActual}
+            </div>
+            <span className="text-[10px] font-semibold text-slate-400">
+              Sumados y homologados (ej. Café Sirena → Starbucks)
+            </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-            {analysis.topMerchants.map((m, i) => {
-              const badge = merchantBadge(m.nombre);
-              return (
-                <div
-                  key={m.nombre}
-                  className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/50 p-2.5"
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {analysis.topMerchants.map((m, i) => (
+              <div
+                key={m.nombre}
+                className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/50 p-2.5 shadow-2xs"
+              >
+                <span
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl overflow-hidden border border-slate-200/70 dark:border-slate-700/70 shadow-xs ${m.identity.bg} ${
+                    m.identity.logo ? 'p-1.5' : 'text-xs font-extrabold'
+                  }`}
                 >
-                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold shadow-xs ${badge.bg}`}>
-                    {badge.abbr}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[11.5px] font-extrabold text-[#0a2540] dark:text-white truncate">
-                      #{i + 1} {m.nombre}
-                    </div>
-                    <div className="text-[11px] font-bold tabular-nums text-[#635bff] dark:text-indigo-300">
-                      {fmtMXN(m.total)}
-                    </div>
-                    <div className="text-[10px] text-slate-500 truncate">{m.count}x · {m.categoria}</div>
+                  {m.identity.logo ? (
+                    <img
+                      src={m.identity.logo}
+                      alt={m.nombre}
+                      className="h-full w-full object-contain"
+                      loading="lazy"
+                    />
+                  ) : (
+                    m.identity.abbr
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11.5px] font-extrabold text-[#0a2540] dark:text-white truncate">
+                    #{i + 1} {m.nombre}
+                  </div>
+                  <div className="text-[12px] font-extrabold tabular-nums text-[#635bff] dark:text-indigo-300">
+                    {fmtMXN(m.total)}
+                  </div>
+                  <div className="text-[10px] text-slate-500 truncate">
+                    {m.count} {m.count === 1 ? 'visita' : 'visitas'} · {m.categoria}
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         </div>
       )}
