@@ -24,6 +24,7 @@ import type {
 import { fmtMXN, hoyLocalISO, periodoActualYYYYMM, PLAN_SALIDA_MSI_FECHA_LIMITE } from '../utils/format';
 import { interpretarTextoTicket, sugerirCategoriaDesdeConcepto } from '../utils/parser';
 import { Badge, SectionCard } from './ui/Primitives';
+import { BestCardTodayCard } from './BestCardTodayCard';
 
 interface RegisterViewProps {
   data: DashboardData;
@@ -458,6 +459,9 @@ export function RegisterView({
       </div>
 
       {/* PESTAÑA 1: GASTO / TICKET */}
+      {subTab === 'ticket' && (
+        <BestCardTodayCard data={data} onSelectCard={(cardName) => setTarjeta(cardName)} />
+      )}
       {subTab === 'ticket' && (
         <SectionCard
           title="Registro Ultra-Rápido de Gasto / Ticket"

@@ -73,6 +73,8 @@ import { CardSpendBreakdownCard } from './CardSpendBreakdownCard';
 import { Savings2027Card } from './Savings2027Card';
 import { DebtAvalancheCard } from './DebtAvalancheCard';
 import { FixedWeeklySummaryCard } from './FixedWeeklySummaryCard';
+import { SubscriptionsDetectorCard } from './SubscriptionsDetectorCard';
+import { MsiSimulatorWishlistCard } from './MsiSimulatorWishlistCard';
 
 interface MoreViewsProps {
   data: DashboardData;
@@ -496,6 +498,8 @@ export function MoreViews({
 
           <DebtAvalancheCard data={data} />
 
+          <MsiSimulatorWishlistCard data={data} />
+
           <SectionCard
             title="Cruce Patrimonio (PPR + Finsus) vs. Saldo MSI (12 meses)"
             subtitle="Evolución mensual mientras se liquidan tus mensualidades y crece tu reserva de Futuro y Protección"
@@ -681,6 +685,8 @@ export function MoreViews({
           </div>
 
           <FixedWeeklySummaryCard items={recurringItems} />
+
+          <SubscriptionsDetectorCard data={data} recurringItems={recurringItems} />
 
           <SectionCard
             title="Radar de Suscripciones y Pagos Fijos"

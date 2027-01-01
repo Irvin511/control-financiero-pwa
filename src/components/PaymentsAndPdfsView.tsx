@@ -44,6 +44,7 @@ import { Badge, ProgressBar, SectionCard } from './ui/Primitives';
 import { BankLogo } from './ui/BankLogo';
 import { CashFlow35View } from './CashFlow35View';
 import { PaydayEnvelopesCard } from './PaydayEnvelopesCard';
+import { CutCalendarCard } from './CutCalendarCard';
 
 interface PaymentsAndPdfsViewProps {
   data: DashboardData;
@@ -556,6 +557,8 @@ export function PaymentsAndPdfsView({
           </SectionCard>
 
           <PaydayEnvelopesCard recordatorios={recordatorios} onQuickPay={onQuickPay} />
+
+          <CutCalendarCard data={data} />
 
           {recordatorios.length > 0 && (
             <div className="rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-gradient-to-r from-sky-50 to-teal-50 dark:from-sky-950/40 dark:to-teal-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
