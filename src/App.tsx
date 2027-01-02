@@ -1529,6 +1529,7 @@ export default function App() {
             coachLoading={coachLoading}
             coachError={coachError}
             onRunCoach={handleRunCoach}
+            onQuickFinsus={handleSubmitTicket}
           />
         )}
 

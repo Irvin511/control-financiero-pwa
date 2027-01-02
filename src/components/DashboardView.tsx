@@ -25,7 +25,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { DashboardData, FinancialCoachResult, PrefillPago, RecordatorioPago } from '../types/finance';
+import type { DashboardData, FinancialCoachResult, PrefillPago, RecordatorioPago, TicketPayload } from '../types/finance';
 import {
   fmtCompactMXN,
   fmtFechaLargaEs,
@@ -40,6 +40,10 @@ import { BudgetAlertsCard } from './BudgetAlertsCard';
 import { MonthCompareCard } from './MonthCompareCard';
 import { WeekdayQuincenaCard } from './WeekdayQuincenaCard';
 import { MonthlyWrappedCard } from './MonthlyWrappedCard';
+import { SafeToSpendTodayCard } from './SafeToSpendTodayCard';
+import { FinsusStreakCard } from './FinsusStreakCard';
+
+const DASHBOARD_MODE_KEY = 'cf_irvin_dashboard_mode_v1';
 
 interface DashboardViewProps {
   data: DashboardData;
@@ -50,6 +54,7 @@ interface DashboardViewProps {
   onRunCoach: () => Promise<void>;
   onGoToReminders: () => void;
   onQuickPay: (prefill: PrefillPago) => void;
+  onQuickFinsus: (payload: TicketPayload) => Promise<{ ok: boolean; message: string }>;
 }
 
 const DONUT_PALETTE = ['#635bff', '#00b4d8', '#0e9f6e', '#f59e0b', '#f97316', '#ec4899', '#3b82f6', '#64748b'];
@@ -63,8 +68,26 @@ export function DashboardView({
   onRunCoach,
   onGoToReminders,
   onQuickPay,
+  onQuickFinsus,
 }: DashboardViewProps) {
   const [selectedMsiPeriod, setSelectedMsiPeriod] = useState<string | null>(null);
+  const [dashboardMode, setDashboardMode] = useState<'hoy' | 'completo'>(() => {
+    try {
+      const saved = localStorage.getItem(DASHBOARD_MODE_KEY);
+      return saved === 'completo' ? 'completo' : 'hoy';
+    } catch {
+      return 'hoy';
+    }
+  });
+
+  const changeDashboardMode = (mode: 'hoy' | 'completo') => {
+    setDashboardMode(mode);
+    try {
+      localStorage.setItem(DASHBOARD_MODE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  };
 
   const metrics = useMemo(() => {
     const tarjetas = data.tarjetas || [];
@@ -216,6 +239,37 @@ export function DashboardView({
 
   return (
     <div className="space-y-4">
+      {/* Selector Modo Hoy (limpio) vs Análisis Completo */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-3.5 py-2 shadow-2xs">
+        <span className="text-xs font-extrabold text-[#0a2540] dark:text-white">
+          {dashboardMode === 'hoy' ? 'Vista Rápida · Lo esencial de hoy' : 'Análisis Completo · Todas las gráficas'}
+        </span>
+        <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800 p-0.5 text-[11px] font-bold">
+          <button
+            type="button"
+            onClick={() => changeDashboardMode('hoy')}
+            className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+              dashboardMode === 'hoy'
+                ? 'bg-[#635bff] text-white shadow-2xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            Modo Hoy
+          </button>
+          <button
+            type="button"
+            onClick={() => changeDashboardMode('completo')}
+            className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+              dashboardMode === 'completo'
+                ? 'bg-[#635bff] text-white shadow-2xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            Completo
+          </button>
+        </div>
+      </div>
+
       {/* Banner superior cuando existen tarjetas con vencimiento <= 5 días */}
       {urgentes.length > 0 && (
         <div className="rounded-2xl border border-amber-300/80 dark:border-amber-800/70 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white dark:from-amber-950/50 dark:via-orange-950/30 dark:to-slate-900 p-4 shadow-xs">
@@ -316,19 +370,25 @@ export function DashboardView({
         </div>
       </div>
 
-      <SundayReviewCard
-        data={data}
-        recordatorios={recordatorios}
-        onGoToReminders={onGoToReminders}
-      />
+      <SafeToSpendTodayCard data={data} recordatorios={recordatorios} />
+
+      <FinsusStreakCard data={data} onQuickFinsus={onQuickFinsus} />
 
       <BudgetAlertsCard data={data} />
 
-      <MonthCompareCard data={data} />
+      {dashboardMode === 'completo' ? (
+        <>
+          <SundayReviewCard
+            data={data}
+            recordatorios={recordatorios}
+            onGoToReminders={onGoToReminders}
+          />
 
-      <WeekdayQuincenaCard data={data} />
+          <MonthCompareCard data={data} />
 
-      <MonthlyWrappedCard data={data} />
+          <WeekdayQuincenaCard data={data} />
+
+          <MonthlyWrappedCard data={data} />
 
       {/* 6 KPIs Ejecutivos */}
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1187,6 +1247,16 @@ export function DashboardView({
             ))}
           </div>
         </SectionCard>
+      )}
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => changeDashboardMode('completo')}
+          className="w-full rounded-2xl border border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 px-4 py-3 text-xs font-extrabold text-[#635bff] dark:text-indigo-300 transition cursor-pointer"
+        >
+          Ver análisis completo (gráficas MSI, Wrapped mensual, patrones y mapa de calor) ↓
+        </button>
       )}
     </div>
   );
