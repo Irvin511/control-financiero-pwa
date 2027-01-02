@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { CalendarCheck2, ShieldCheck, Wallet } from 'lucide-react';
+import { CalendarCheck2, CreditCard, ShieldCheck, Wallet } from 'lucide-react';
 import type { DashboardData, RecordatorioPago } from '../types/finance';
-import { fmtMXN } from '../utils/format';
+import { fmtMXN, getEnCurso } from '../utils/format';
 import { Badge, SectionCard } from './ui/Primitives';
 
 interface SafeToSpendTodayCardProps {
@@ -12,6 +12,7 @@ interface SafeToSpendTodayCardProps {
 export function SafeToSpendTodayCard({ data, recordatorios }: SafeToSpendTodayCardProps) {
   const [now] = useState<Date>(() => new Date());
   const [reserveFinsus, setReserveFinsus] = useState<boolean>(true);
+  const [reserveEnCurso, setReserveEnCurso] = useState<boolean>(true);
 
   const calc = useMemo(() => {
     const year = now.getFullYear();
@@ -32,8 +33,11 @@ export function SafeToSpendTodayCard({ data, recordatorios }: SafeToSpendTodayCa
       .filter((r) => Number(r.montoCorte) > 0 && Number(r.diasRestantes) <= daysToPayday)
       .reduce((s, r) => s + Number(r.montoCorte), 0);
 
+    const enCursoTotal = (data.tarjetas || []).reduce((s, t) => s + getEnCurso(t), 0);
+    const enCursoRestado = reserveEnCurso ? enCursoTotal : 0;
     const metaFinsus = reserveFinsus ? daysToPayday * 100 : 0;
-    const libreTotal = Math.round((dispBanco - pagosAntesQuincena - metaFinsus) * 100) / 100;
+
+    const libreTotal = Math.round((dispBanco - pagosAntesQuincena - enCursoRestado - metaFinsus) * 100) / 100;
     const libreDiario = Math.round((libreTotal / daysToPayday) * 100) / 100;
 
     return {
@@ -41,11 +45,12 @@ export function SafeToSpendTodayCard({ data, recordatorios }: SafeToSpendTodayCa
       nextPaydayLabel,
       dispBanco,
       pagosAntesQuincena: Math.round(pagosAntesQuincena * 100) / 100,
+      enCursoRestado: Math.round(enCursoRestado * 100) / 100,
       metaFinsus,
       libreTotal,
       libreDiario,
     };
-  }, [now, data.kpis?.disponibleBanco, recordatorios, reserveFinsus]);
+  }, [now, data.kpis?.disponibleBanco, data.tarjetas, recordatorios, reserveFinsus, reserveEnCurso]);
 
   const statusVariant = calc.libreDiario >= 300 ? 'ok' : calc.libreDiario > 0 ? 'warn' : 'bad';
   const amountColor =
@@ -77,23 +82,34 @@ export function SafeToSpendTodayCard({ data, recordatorios }: SafeToSpendTodayCa
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               {calc.libreTotal >= 0
-                ? `Ya descontando tus pagos TDC próximos${reserveFinsus ? ' y tus $100 diarios de Finsus' : ''}.`
-                : `Te faltan ${fmtMXN(Math.abs(calc.libreTotal))} para cubrir tus compromisos antes del ${calc.nextPaydayLabel}.`}
+                ? `Ya descontando pagos TDC próximos${reserveEnCurso ? ', tus cargos en curso sin corte' : ''}${reserveFinsus ? ' y tus $100 diarios de Finsus' : ''}.`
+                : `Te faltan ${fmtMXN(Math.abs(calc.libreTotal))} para cubrir tus compromisos apartados antes del ${calc.nextPaydayLabel}.`}
             </p>
           </div>
 
-          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
-            <input
-              type="checkbox"
-              checked={reserveFinsus}
-              onChange={(e) => setReserveFinsus(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[#635bff]"
-            />
-            Apartar $100/día Finsus
-          </label>
+          <div className="flex flex-col gap-1.5 shrink-0">
+            <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reserveEnCurso}
+                onChange={(e) => setReserveEnCurso(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#635bff]"
+              />
+              Apartar cargos en curso (sin corte)
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reserveFinsus}
+                onChange={(e) => setReserveFinsus(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#635bff]"
+              />
+              Apartar $100/día Finsus
+            </label>
+          </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
           <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-950/40 p-2.5">
             <div className="text-[10px] font-bold uppercase text-slate-500">En banco hoy</div>
             <div className="font-extrabold tabular-nums text-[#0a2540] dark:text-white mt-0.5">
@@ -107,6 +123,15 @@ export function SafeToSpendTodayCard({ data, recordatorios }: SafeToSpendTodayCa
             </div>
             <div className="font-extrabold tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
               −{fmtMXN(calc.pagosAntesQuincena)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-950/40 p-2.5">
+            <div className="text-[10px] font-bold uppercase text-slate-500 flex items-center gap-1">
+              <CreditCard className="h-3 w-3 text-amber-500" />
+              En curso (sin corte)
+            </div>
+            <div className="font-extrabold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+              −{fmtMXN(calc.enCursoRestado)}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-950/40 p-2.5">
